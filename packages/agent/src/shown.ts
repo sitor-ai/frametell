@@ -22,8 +22,8 @@ export const picturesShown = (root: string, files?: string[]) => imagesIn(root, 
 /** `data` as it is shown to a model: a picture over SHOWN_AS_IS bytes as a JPEG of at most SHOWN_EDGE px a side
  *  (its `file` renamed .jpg, which is how the runtimes tell its type); as it was when that is no smaller or ffmpeg fails.
  *  The picture is the agent's work (or the user's), so ffmpeg decodes it confined to `root` (confinedCmd), from a pipe */
-export function shownPicture(root: string, file: string, data: Buffer): { file: string; data: Buffer } {
-  if (data.length <= SHOWN_AS_IS) return { file, data };
+export function shownPicture(root: string, file: string, data: Buffer, asIs = SHOWN_AS_IS): { file: string; data: Buffer } {
+  if (data.length <= asIs) return { file, data };
   const E = SHOWN_EDGE;
   const [cmd, argv] = confinedCmd(root, FFMPEG, ['-loglevel', 'error', '-f', 'image2pipe', '-i', 'pipe:0', '-filter_complex',
     `[0]scale=w='min(${E},iw)':h='min(${E},ih)':force_original_aspect_ratio=decrease,format=rgba,split[a][b];[a]lutrgb=r=255:g=255:b=255:a=255[w];[w][b]overlay=format=auto,format=yuvj420p`,

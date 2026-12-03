@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { fileTools } from './tools/files.js';
 import { liveStamp, Project } from './project.js';
 import { imagesIn, listIn, readIn, writeIn } from './projectfs.js';
+import { clearSeenPictures } from './runtime/pi.js';
 
 function setup() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-files-')));
@@ -279,4 +280,53 @@ test('a picture too large for the model service is described, not sent', async (
   const small = await f.call('read', { path: 'assets/brand/mark.png' });
   assert.equal(small.text, png(512, 512).toString('base64'));
   f.done();
+});
+
+test('a large picture is shown to the model scaled, by ffmpeg in a child, and the project keeps the original', { skip: !ffmpeg && 'no ffmpeg' }, async () => {
+  const f = setup();
+  try {
+    fs.mkdirSync(path.join(f.root, 'assets/brand'), { recursive: true });
+    const photo = path.join(f.root, 'assets/brand/shop.jpg');
+    // a shop photo as a phone takes it: 4000×3000, noisy enough to weigh what a real one does
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=4000x3000,geq=random(1)*255:128:128', '-frames:v', '1', '-q:v', '2', photo]);
+    const before = fs.readFileSync(photo), files = fs.readdirSync(path.join(f.root, 'assets/brand'));
+    const tools = Object.fromEntries(fileTools(f.root).map((t) => [t.name, t]));
+    const r: any = await tools.read.execute('id', { path: 'assets/brand/shop.jpg' } as never, undefined as never, undefined as never);
+    assert.match(r.content[0].text, /assets\/brand\/shop\.jpg is 4000×3000 px; shown scaled to 1568×1176/);
+    const shown = Buffer.from(r.content[1].data, 'base64');
+    assert.equal(r.content[1].mimeType, 'image/jpeg');
+    assert.ok(shown.length < before.length / 4, `${shown.length} of ${before.length}`);
+    assert.deepEqual(fs.readFileSync(photo), before);
+    assert.deepEqual(fs.readdirSync(path.join(f.root, 'assets/brand')), files);
+    // a large logo with transparency: scaled, said to be on white
+    const logo = path.join(f.root, 'assets/brand/logo.png');
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=3000x1000,format=rgba,geq=r=random(1)*255:g=90:b=40:a=if(gt(X\\,1500)\\,255\\,0)', '-frames:v', '1', logo]);
+    const l: any = await tools.read.execute('id', { path: 'assets/brand/logo.png' } as never, undefined as never, undefined as never);
+    assert.match(l.content[0].text, /3000×1000 px; shown scaled to 1568×52\d, its transparency on white/);
+    assert.equal(l.content[1].mimeType, 'image/jpeg');
+  } finally { f.done(); }
+});
+
+test('a picture the model has replied after is sent as a line naming it, not again', () => {
+  const img = { type: 'image', data: 'AAAA', mimeType: 'image/jpeg' };
+  const msgs: any[] = [
+    { role: 'user', content: [{ type: 'text', text: 'make a storyboard' }, img] },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'assets/brand/a.jpg' } }] },
+    { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'scaled' }, img] },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'c2', name: 'read', arguments: { path: 'assets/brand/b.jpg' } }] },
+    { role: 'toolResult', toolCallId: 'c2', content: [img] },
+  ];
+  const out: any[] = clearSeenPictures(msgs);
+  // the newest picture, not yet replied to, is sent; the two before it are each a line
+  assert.deepEqual(out[4], msgs[4]);
+  assert.match(out[2].content[1].text, /\(assets\/brand\/a\.jpg\) you have already looked at.*read it again/);
+  assert.equal(out[2].content[0].text, 'scaled');
+  assert.match(out[0].content[1].text, /already looked at/);
+  assert.equal(out[0].content[0].text, 'make a storyboard');
+  // the transcript keeps its pictures, and the same messages give the same answer (the provider's cache holds)
+  assert.equal(msgs[2].content[1], img);
+  assert.deepEqual(clearSeenPictures(msgs), out);
+  // nothing replied to yet: sent as it is
+  const first = msgs.slice(0, 1);
+  assert.equal(clearSeenPictures(first), first);
 });

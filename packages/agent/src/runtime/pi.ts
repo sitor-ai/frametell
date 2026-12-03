@@ -28,6 +28,33 @@ export function trimToolResults(messages: AgentMessage[], keep: number): AgentMe
   return out;
 }
 
+/**
+ * Pictures the model has already replied after, each left as a line naming it: a picture stays in what is sent only
+ * until the model's next reply. Kept, every picture read was sent again with each later turn (2026-12-03: a brand's six
+ * shop photos held a storyboard at ~500k tokens a turn, 1,035 credits and no storyboard). The model notes what it saw
+ * and can read a picture again. The transcript keeps the pictures (keepPictures still budgets them); only what is sent
+ * changes, the same way every turn, so what the provider has cached of the conversation stays the same.
+ */
+export function clearSeenPictures(messages: AgentMessage[]): AgentMessage[] {
+  let last = -1;
+  for (let i = messages.length - 1; i >= 0; i--) if ((messages[i] as any).role === 'assistant') { last = i; break; }
+  if (last < 0) return messages;
+  // which file each tool call read, to name the picture it brought back
+  const paths = new Map<string, string>();
+  for (const m of messages.slice(0, last) as any[]) {
+    if (m.role === 'assistant') for (const c of m.content ?? []) if (c.type === 'toolCall' && typeof c.arguments?.path === 'string') paths.set(c.id, c.arguments.path);
+  }
+  let changed = false;
+  const out = messages.map((m: any, i) => {
+    if (i >= last || !Array.isArray(m.content) || !m.content.some((c: any) => c.type === 'image')) return m;
+    changed = true;
+    const what = m.role === 'toolResult' && paths.has(m.toolCallId) ? paths.get(m.toolCallId) : undefined;
+    const note = `(a picture${what ? ` (${what})` : ''} you have already looked at: it is not shown again, to keep the conversation small. Go by what you noted of it${what ? '; read it again only if you must see it once more' : ''}.)`;
+    return { ...m, content: m.content.map((c: any) => (c.type === 'image' ? { type: 'text', text: note } : c)) };
+  });
+  return changed ? (out as AgentMessage[]) : messages;
+}
+
 export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thinking?: Thinking } = {}): AgentRuntime {
   const base = opts.thinking ?? 'medium';
   // A turn may ask for less thinking than the session's model. Providers that take a reasoning level get it; gateways
@@ -57,7 +84,8 @@ export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thin
         streamFn: models.streamSimple.bind(models),
         // what each request carries: older tool results cleared past keepToolChars, and the oldest pictures left out past
         // the picture budget (a picture a tool read mid-exchange counts too; send() keeps the transcript itself under it)
-        transformContext: async (m: AgentMessage[]) => keepPictures(o.keepToolChars ? trimToolResults(m, o.keepToolChars) : m),
+        // and each picture the model has replied after, a line naming it (clearSeenPictures)
+        transformContext: async (m: AgentMessage[]) => { const c = clearSeenPictures(m); return keepPictures(o.keepToolChars ? trimToolResults(c, o.keepToolChars) : c); },
         sessionId: o.name,
         toolExecution: 'sequential',
       });

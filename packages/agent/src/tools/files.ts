@@ -10,6 +10,7 @@ import { rewriteRefusal } from '../runtime/types.js';
 import { confine } from './sandbox.js';
 import { editIn, readIn, writeIn } from '../projectfs.js';
 import { sniffPicture } from '../pictures.js';
+import { SHOWN_EDGE, shownPicture } from '../shown.js';
 
 const READ_ONLY = ['engine', 'engine_modules', '.git'];
 const STUDIO = '.studio';
@@ -32,6 +33,8 @@ export function resolveIn(root: string, p: string, write = false): string {
 
 /** what the model service takes of a picture: no side over 8000 px, at most 5 MB of base64 */
 const IMAGE_SIDE_MAX = 7900, IMAGE_BYTES_MAX = 3_700_000;
+/** a picture larger than SHOWN_EDGE px is shown scaled from this many bytes (a small one goes as it is: not worth a child) */
+const SHOWN_SCALED = 150_000;
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }], details: undefined });
 
 const ReadP = Type.Object({ path: Type.String(), offset: Type.Optional(Type.Number()), limit: Type.Optional(Type.Number()) });
@@ -55,9 +58,21 @@ export function fileTools(root: string, opts: { timeoutMs?: number } = {}): Agen
       const abs = resolveIn(root, p.path);
       const bytes = readIn(root, abs, { engine: true, shown: p.path });
       if (IMAGE.test(abs)) {
-        // a picture the model service refuses (a side over 8000 px, or over 5 MB once encoded) is described, never sent:
-        // sent, it failed the whole turn (seen 2026-10-28: a brand's 8376 px wide logo stopped a storyboard twice)
         const size = sniffPicture(bytes);
+        // shown as the runtimes show the orchestrator's pictures (shownPicture: a JPEG of at most SHOWN_EDGE px a side,
+        // transparency on white), and sooner: a picture larger than that is scaled from SHOWN_SCALED bytes. Read whole, a
+        // brand's six shop photos held a storyboard at ~500k tokens a turn (2026-12-03: 1,035 credits, no storyboard)
+        const shown = shownPicture(root, p.path, bytes, !size || Math.max(size.w, size.h) > SHOWN_EDGE ? SHOWN_SCALED : undefined);
+        if (shown.data !== bytes) {
+          const s = sniffPicture(shown.data);
+          return { content: [
+            { type: 'text', text: `${p.path}${size ? ` is ${size.w}×${size.h} px; shown` : ' shown'} scaled${s ? ` to ${s.w}×${s.h}` : ''}${size?.alpha ? ', its transparency on white' : ''} (pages place the original).` },
+            { type: 'image', data: shown.data.toString('base64'), mimeType: 'image/jpeg' },
+          ], details: undefined };
+        }
+        // a picture the model service refuses (a side over 8000 px, or over 5 MB once encoded) and that could not be
+        // scaled is described, never sent: sent, it failed the whole turn (2026-10-28: a brand's 8376 px wide logo
+        // stopped a storyboard twice)
         if ((size && Math.max(size.w, size.h) > IMAGE_SIDE_MAX) || bytes.length > IMAGE_BYTES_MAX) {
           return text(`${p.path} is a picture${size ? ` of ${size.w}×${size.h} px` : ''}, too large to be shown to you (${size && Math.max(size.w, size.h) > IMAGE_SIDE_MAX ? `the limit is ${IMAGE_SIDE_MAX} px a side` : `${(bytes.length / 1e6).toFixed(1)} MB`}). Go by its name and what the brief says it is; it can still be placed on a page.`);
         }
