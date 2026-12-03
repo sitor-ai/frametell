@@ -75,7 +75,7 @@ Each stage is a separate agent run. Context stays short, cache hit rates stay hi
 
 ## Voiceover (packages/voice)
 
-- Volcengine TTS 2.0 (seed-tts-2.0, preset voices). One request per page, which returns real character-level timestamps.
+- Volcengine Seed TTS 3.0 (doubao-seed-tts-3.0). A TTS 2.0 preset speaks as its 3.0 twin, and cloned voices work as they are. When 3.0 fails, the key lacks 3.0, or the key is an AppID:Access Token pair, the page is spoken on TTS 2.0 (seed-tts-2.0). One request per page, which returns real character-level timestamps.
 - ElevenLabs (the with-timestamps API), which also outputs subtitle timing.
 - User recordings: record page by page with a teleprompter → speech recognition aligns the timestamps → tracks are merged.
 

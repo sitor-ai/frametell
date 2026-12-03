@@ -75,7 +75,7 @@ frametell/
 
 ## 配音（packages/voice）
 
-- 火山 TTS 2.0（seed-tts-2.0，预置音色），一页一次请求，拿真实字级时间戳。
+- 火山 Seed TTS 3.0（doubao-seed-tts-3.0）：2.0 预置音色自动换成 3.0 的同名音色，克隆音色原样可用；3.0 失败、Key 未开通 3.0 或是 AppID:Access Token 形式时，同一页改走 TTS 2.0（seed-tts-2.0）。一页一次请求，拿真实字级时间戳。
 - ElevenLabs（with-timestamps 接口），同样输出字幕时间。
 - 用户录音：逐页提词器录音 → 语音识别对齐出时间戳 → 合并音轨。
 

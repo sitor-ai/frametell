@@ -2,7 +2,7 @@
   "name": "@frametell/voice",
   "version": "0.7.4",
   "private": true,
-  "description": "Narration for Frametell: Volcengine TTS 2.0 and ElevenLabs, cut into cues with per-character timing.",
+  "description": "Narration for Frametell: Volcengine Seed TTS 3.0 (2.0 as fallback) and ElevenLabs, cut into cues with per-character timing.",
   "license": "AGPL-3.0-only",
   "author": "Sitor Team (https://sitor.ai)",
   "homepage": "https://github.com/sitor-ai/frametell#readme",

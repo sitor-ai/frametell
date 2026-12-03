@@ -56,13 +56,67 @@ function recording(body: (url: string) => string) {
 test('both voices go to the address they are given, with the path the service expects', async () => {
   const eleven = JSON.stringify({ audio_base64: Buffer.from('mp3').toString('base64'), alignment: { characters: ['a'], character_start_times_seconds: [0], character_end_times_seconds: [0.1] } });
   const volc = [JSON.stringify({ data: Buffer.from('mp3').toString('base64') }), JSON.stringify({ sentence: { words: [{ word: 'a', startTime: 0, endTime: 0.1 }] } }), JSON.stringify({ code: 20000000 })].join('\n');
-  const r = recording((url) => (url.includes('elevenlabs') ? eleven : volc));
+  const r = recording((url) => (url.includes('elevenlabs') ? eleven : url.includes('text-to-speech') ? SEED3 : volc));
   await withFakes(r.fetch, async () => {
     await elevenLabsTts('k', undefined, { baseUrl: 'http://gw.test/tts/elevenlabs/' }).synth('hello', { voice: 'v1', signal: new AbortController().signal });
     await volcengineTts('k', { baseUrl: 'http://gw.test/tts/volcengine' }).synth('你好', { voice: 'zh_male_yuanboxiaoshu_uranus_bigtts', signal: new AbortController().signal });
+    await volcengineTts('k', { baseUrl: 'http://gw.test/tts/volcengine' }).synth('你好', { voice: 'zh_female_shuangkuaisisi_moon_bigtts', signal: new AbortController().signal });
   });
   assert.equal(r.calls[0].url, 'http://gw.test/tts/elevenlabs/v1/text-to-speech/v1/with-timestamps?output_format=mp3_44100_128');
-  assert.equal(r.calls[1].url, 'http://gw.test/tts/volcengine/api/v3/tts/unidirectional');
+  assert.equal(r.calls[1].url, 'http://gw.test/tts/volcengine/api/v3/text-to-speech/multi_male_yuanboxiaoshu_v3_uranus_bigtts/streaming');
+  assert.equal(r.calls[2].url, 'http://gw.test/tts/volcengine/api/v3/tts/unidirectional');   // a TTS 1.0 voice has no 3.0 twin
+});
+
+/** a Seed TTS 3.0 answer: audio, then word timings, then the close */
+const SEED3 = [
+  { event: 'ready' }, { event: 'audio', audio: Buffer.from('mp3').toString('base64') },
+  { event: 'alignment', text: '你好', words: [{ word: '你', startTime: 0, endTime: 0.2, confidence: 0.9 }, { word: '好', startTime: 0.2, endTime: 0.4 }] },
+  { event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' },
+].map((e) => JSON.stringify(e)).join('\n');
+const VOLC2 = [JSON.stringify({ data: Buffer.from('mp2').toString('base64') }), JSON.stringify({ sentence: { words: [{ word: '你', startTime: 0, endTime: 0.3 }] } }), JSON.stringify({ code: 20000000 })].join('\n');
+
+/** a fetch where 3.0 answers with `status` and `body3`, and 2.0 as it always has */
+function twoServices(status: number, body3: string) {
+  const urls: string[] = [];
+  const fetch = (url: string) => {
+    urls.push(url);
+    return Promise.resolve(url.includes('text-to-speech') ? new Response(body3, { status }) : new Response(VOLC2, { status: 200 }));
+  };
+  return { fetch, urls };
+}
+
+test('a TTS 2.0 voice speaks on its Seed TTS 3.0 twin, with the timings 3.0 gives', async () => {
+  const f = twoServices(200, SEED3);
+  let out;
+  await withFakes(f.fetch, async () => { out = await volcengineTts('key-a').synth('你好', { voice: 'zh_female_vv_uranus_bigtts', rate: 5 }); });
+  assert.deepEqual(f.urls, ['https://voice.cn-beijing.volces.com/api/v3/text-to-speech/multi_female_vv_v3_uranus_bigtts/streaming']);
+  assert.equal(out!.audio.toString(), 'mp3');
+  assert.deepEqual(out!.words, [{ word: '你', startTime: 0, endTime: 0.2 }, { word: '好', startTime: 0.2, endTime: 0.4 }]);
+});
+
+test('a voice 3.0 refuses speaks on TTS 2.0 at once, and is not offered to 3.0 again', async () => {
+  const f = twoServices(403, JSON.stringify({ event: 'error', error: { code: 'forbidden', message: 'requested resource not granted' } }));
+  await withFakes(f.fetch, async () => {
+    assert.equal((await volcengineTts('key-b').synth('你好', { voice: 'zh_female_cancan_uranus_bigtts' })).audio.toString(), 'mp2');
+    assert.equal((await volcengineTts('key-b').synth('你好', { voice: 'zh_female_cancan_uranus_bigtts' })).audio.toString(), 'mp2');
+  });
+  assert.equal(f.urls.filter((u) => u.includes('text-to-speech')).length, 1);
+  assert.equal(f.urls.filter((u) => u.includes('unidirectional')).length, 2);
+});
+
+test('3.0 failing for a moment (a 5xx, an answer cut off) falls back to 2.0 for that take only', async () => {
+  const f = twoServices(200, JSON.stringify({ event: 'audio', audio: 'bXAz' }));
+  await withFakes(f.fetch, async () => {
+    await volcengineTts('key-c').synth('你好', { voice: 'zh_male_m191_uranus_bigtts' });
+    await volcengineTts('key-c').synth('你好', { voice: 'zh_male_m191_uranus_bigtts' });
+  });
+  assert.equal(f.urls.filter((u) => u.includes('text-to-speech')).length, 2);
+});
+
+test('an AppID:Access Token key, which 3.0 does not take, goes straight to TTS 2.0', async () => {
+  const f = twoServices(200, SEED3);
+  await withFakes(f.fetch, () => volcengineTts('123:token').synth('你好', { voice: 'zh_female_vv_uranus_bigtts' }).then(() => {}));
+  assert.deepEqual(f.urls, ['https://openspeech.bytedance.com/api/v3/tts/unidirectional']);
 });
 
 test('without an address the voices go to the services themselves, as before', async () => {
@@ -118,7 +172,7 @@ test('a 502 that never ends fails with the page named by its title, not "</html>
   await quickWaits(() => withFakes(fetch, async () => {
     await assert.rejects(volcengineTts('k').synth('你', { voice: 'zh_male_m191_uranus_bigtts', signal: new AbortController().signal }), { message: 'Volcengine TTS 502 (502 Bad Gateway)' });
   }));
-  assert.equal(n, 1 + retryWaits.busy.length);
+  assert.equal(n, 1 + 1 + retryWaits.busy.length);   // Seed TTS 3.0 once, then TTS 2.0 waited out
 });
 
 test('a refusal that is not the service being down is asked again only the quick few times', async () => {

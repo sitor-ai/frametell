@@ -98,8 +98,25 @@ export interface TtsEndpoint { baseUrl?: string }
 const base = (endpoint: TtsEndpoint, own: string) => (endpoint.baseUrl || own).replace(/\/+$/, '');
 
 /**
- * Volcengine TTS (v3 unidirectional HTTP): preset voices of TTS 2.0 and 1.0, and cloned voices (S_…). The key is the
- * new console's API key, or an older app's credentials written "AppID:Access Token".
+ * Seed TTS 3.0 (doubao-seed-tts-3.0, 2026-12): its own host, JSON events, an API key only, and only 3.0 voices. Every
+ * TTS 2.0 preset we offer has a 3.0 twin (zh_female_x_uranus_bigtts → multi_female_x_v3_uranus_bigtts, checked against
+ * the live service); cloned voices (S_…) speak on it as they are. TTS 1.0 voices have none. Voice ids stay 2.0 in
+ * configs and films and are mapped only here.
+ */
+const SEED_TTS3 = 'https://voice.cn-beijing.volces.com';
+export function seedTts3Voice(voice: string): string | undefined {
+  if (voice.startsWith('S_') || /_v3_uranus_bigtts$/.test(voice)) return voice;
+  const m = /^(?:zh|en|multi)_(.+)_uranus_bigtts$/.exec(voice);
+  return m ? `multi_${m[1]}_v3_uranus_bigtts` : undefined;
+}
+/** 3.0 refused this key for this voice (not granted, no such voice, an AppID key): 2.0 serves it from then on */
+const refused3 = new Set<string>();
+class Refused extends Error {}
+
+/**
+ * Volcengine TTS: Seed TTS 3.0 for the voices it has (see above), else, or when 3.0 fails, v3 unidirectional HTTP for
+ * preset voices of TTS 2.0 and 1.0 and cloned voices (S_…). The key is the new console's API key, or an older app's
+ * credentials written "AppID:Access Token" (which 3.0 does not take: 2.0 serves it).
  */
 export function volcengineTts(apiKey: string, endpoint: TtsEndpoint = {}): TtsProvider {
   const app = /^(\d+):(\S+)$/.exec(apiKey.trim());
@@ -129,9 +146,46 @@ export function volcengineTts(apiKey: string, endpoint: TtsEndpoint = {}): TtsPr
     if (res.status !== 200 || err || !chunks.length || !words.length) throw new (busy(res.status) ? Busy : Error)(`Volcengine TTS ${res.status} ${err ?? 'returned no audio'}`);
     return { audio: Buffer.concat(chunks), words };
   };
+  // one take on 3.0: a failure of any kind is spoken on 2.0 at once (its own retries are 2.0's)
+  const once3 = async (text: string, o: SynthOptions, voice: string): Promise<SynthResult> => {
+    const settings: Record<string, unknown> = { speed: Math.min(2, Math.max(0.5, 1 + (o.rate ?? 0) / 100)) };
+    if (o.pitch != null) settings.pitch = Math.min(12, Math.max(-12, o.pitch));
+    if (o.instruction) settings.instructions = [o.instruction];
+    const res = await fetch(`${base(endpoint, SEED_TTS3)}/api/v3/text-to-speech/${encodeURIComponent(voice)}/streaming`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Api-Key': apiKey, 'X-Request-Id': crypto.randomUUID() },
+      body: JSON.stringify({ text, model_id: 'doubao-seed-tts-3.0', output_format: { format: 'mp3', sample_rate: 24000 }, voice_settings: settings, enable_subtitle: true }),
+      signal: deadline(o.signal),
+    });
+    const raw = await res.text(), chunks: Buffer[] = [], words: WordTime[] = [];
+    let err: string | null = null, closed = false;
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      let f;
+      try { f = JSON.parse(line); } catch { err = line.slice(0, 200); continue; }
+      if (f.event === 'audio' && f.audio) chunks.push(Buffer.from(f.audio, 'base64'));
+      if (f.event === 'alignment' && Array.isArray(f.words)) words.push(...f.words.map((w: WordTime) => ({ word: w.word, startTime: w.startTime, endTime: w.endTime })));
+      if (f.event === 'final' && f.reason === 'TTS_STREAM_FINAL_REASON_CLOSED') closed = true;
+      if (f.event === 'error') err = `${f.error?.code ?? ''} ${f.error?.message ?? ''}`.trim();
+      if (f.error && typeof f.error === 'string') err = f.error;   // a gateway's own refusal
+    }
+    const why = `Seed TTS 3.0 ${res.status} ${htmlPage(raw) ?? err ?? (closed ? 'returned no audio' : 'broke off')}`;
+    // a 4xx other than "too many" is this key and voice, not a passing failure: not asked again
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new Refused(why);
+    if (!res.ok || err || !closed || !chunks.length || !words.length) throw new Error(why);
+    return { audio: Buffer.concat(chunks), words };
+  };
   return {
     id: 'volcengine',
     async synth(text, o) {
+      const voice3 = app ? undefined : seedTts3Voice(o.voice);
+      if (voice3 && !refused3.has(`${apiKey}\n${o.voice}`)) {
+        try { return await once3(text, o, voice3); } catch (e) {
+          if (o.signal?.aborted) throw e;
+          if (e instanceof Refused) refused3.add(`${apiKey}\n${o.voice}`);
+          console.warn(`[voice] ${(e as Error).message}: ${o.voice} speaks on TTS 2.0`);
+        }
+      }
       const known = resolved.get(o.voice);
       if (known) return retry(() => once(text, o, known), o.signal);
       let last: unknown;
