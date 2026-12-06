@@ -4,9 +4,9 @@
 import { makeMusic, MUSIC_DUCK, MUSIC_FILE, type MusicEndpoint } from './music.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { narrate, type TtsProvider } from '@frametell/voice';
+import { narrate, parseSubtitles, recordingMismatch, scriptData, RECORDED_SPEAKER, RECORDING_AUDIO, SUBTITLES, type TtsProvider } from '@frametell/voice';
 import { Project, childCmd, projectFiles, type LintIssue, type LintKind, type PageTiming, type Storyboard, type Renderer } from './project.js';
-import { FLAG, canvasSection, KIT_CHANGE, langTag, ROUTE, VERDICT, fixPrompt, laneNote, kitChangeAsk, kitChangePrompt, kitChangeSystem, kitFixPrompt, kitPrompt, kitReviewNote, kitReviewerPrompt, kitSystem, langNote, voiceNote, pagePrompt, pageSystem, plannerSystem, replyNote, reviewPrompt, reviewerPrompt, reviewerSystem, routeAsk, routeSystem, scriptPrompt, storyboardFixPrompt, storyboardPrompt, verdictAgain, type Brief, type CreditFacts, type FilmFacts, type Problem } from './prompts.js';
+import { FLAG, canvasSection, KIT_CHANGE, langTag, ROUTE, VERDICT, fixPrompt, laneNote, kitChangeAsk, kitChangePrompt, kitChangeSystem, kitFixPrompt, kitPrompt, kitReviewNote, kitReviewerPrompt, kitSystem, langNote, voiceNote, pagePrompt, pageSystem, plannerSystem, replyNote, reviewPrompt, reviewerPrompt, reviewerSystem, routeAsk, routeSystem, scriptPrompt, recordingNote, storyboardFixPrompt, storyboardPrompt, verdictAgain, type Brief, type CreditFacts, type FilmFacts, type Problem } from './prompts.js';
 import { KIT_CHECK_FILE, KIT_FILE, KIT_KEPT, kitCell, kitCheckPage, kitIssues, kitLocate, kitPart, kitPartCheck, kitPlan, kitStage, kitTimes, kitWanted, type KitItem, type KitPart } from './kit.js';
 import { drawingSession, sourceReading } from './anomaly.js';
 import { addUsage, emptyUsage, type AgentRuntime, type AgentSession, type SessionOptions, type Thinking, type TokenUsage, type TurnResult } from './runtime/types.js';
@@ -377,6 +377,10 @@ export class Director {
     this.state = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { stage: 'storyboard', pages: {}, usage: emptyUsage() };
     // a film from before issues had fields kept them as lines of text: kept as notes, which no panel words
     for (const p of Object.values(this.state.pages ?? {})) p.issues = (p.issues ?? []).map((i: PageIssue | string) => (typeof i === 'string' ? { from: 'agent', msg: i } : i));
+    // a film narrated by the person's own recording is as long as the recording, and no voice service's rules for
+    // writing words apply to it (the words are the recording's)
+    const rec = this.recording();
+    if (rec) this.o.brief = { ...this.o.brief, durationSec: rec.seconds, voice: undefined };
   }
 
   get stage() { return this.state.stage; }
@@ -457,6 +461,45 @@ export class Director {
   /** what the user reads (notes, failures, the film's history), in the user's language */
   /** a line the server writes to the user: in Chinese for a Chinese speaker, else in English */
   private say(zh: string, en: string) { return this.replyLang() === 'zh' ? zh : en; }
+
+  /**
+   * The user's own recording of the narration, when they gave one: a subtitle file (SRT or WebVTT) and an audio file in
+   * materials/. The film is then timed by it, never by a voice service. `seconds`: where its last subtitle ends
+   */
+  private recording(): { audio: string; subtitles: string; seconds: number } | undefined {
+    const dir = this.project.file('materials');
+    let names: string[];
+    try { names = fs.readdirSync(dir).filter((f) => !f.startsWith('.')).sort(); } catch { return undefined; }
+    const subtitles = names.find((f) => SUBTITLES.test(f));
+    if (!subtitles) return undefined;
+    // the audio named like the subtitles, else the only one there
+    const sounds = names.filter((f) => RECORDING_AUDIO.test(f));
+    const stem = subtitles.replace(SUBTITLES, '');
+    const audio = sounds.find((f) => f.replace(RECORDING_AUDIO, '') === stem) ?? (sounds.length === 1 ? sounds[0] : undefined);
+    if (!audio) return undefined;
+    let lines: ReturnType<typeof parseSubtitles>;
+    try { lines = parseSubtitles(this.project.read(`materials/${subtitles}`)); } catch { return undefined; }
+    if (!lines.length) return undefined;
+    return { audio, subtitles, seconds: Math.ceil(lines.at(-1)!.end) };
+  }
+  /** the film has a narration to make: the user's recording, or a voice */
+  private voiced() { return !!this.recording() || !!(this.o.tts && this.o.voice); }
+  /** the narration made (again) for script.js: cut from the user's recording, else spoken by the film's voice. Pages
+   *  already narrated cost nothing */
+  private async speak(onProgress?: (e: { page: string; index: number; total: number; cached: boolean }) => void) {
+    const rec = this.recording();
+    if (rec) return narrate(this.o.dir, { recording: { audio: `materials/${rec.audio}`, subtitles: `materials/${rec.subtitles}` }, signal: this.o.signal, child: childCmd, files: projectFiles, onProgress });
+    return narrate(this.o.dir, { tts: this.o.tts!, voice: this.o.voice, signal: this.o.signal, child: childCmd, files: projectFiles, onProgress });
+  }
+  /** a change to a recorded film: its words are the recording's ('' for any other film) */
+  private revisionRecordingNote() { const rec = this.recording(); return rec ? recordingNote('revise', rec).trim() : ''; }
+  /** where the narration's words leave the user's recording, when the film has one and they do */
+  private async offRecording(): Promise<string | undefined> {
+    const rec = this.recording();
+    if (!rec) return undefined;
+    const S = await scriptData(this.o.dir, childCmd, { signal: this.o.signal });
+    return recordingMismatch(S.pages.map((p) => ({ id: p.id, lines: p.cues.map((c) => (typeof c === 'string' ? c : c.t)) })), parseSubtitles(this.project.read(`materials/${rec.subtitles}`)));
+  }
   /** the film's language: what storyboard.json says once it is written (the planner's, from the user's own words, and
    *  changed when the user asks for another), else the brief's */
   filmLang(): string {
@@ -626,7 +669,8 @@ export class Director {
     if (!fs.existsSync(this.project.file('.git'))) this.project.initHistory();
     // only what the agent can read: md/txt/images. PDF/Word/PPT/EPUB are parsed beforehand into x.md (or x.pdf.md)
     const all = fs.existsSync(this.project.file('materials')) ? fs.readdirSync(this.project.file('materials')).filter((f) => !f.startsWith('.')) : [];
-    const materials = all.filter((f) => /\.(md|markdown|txt|png|jpe?g|webp|gif)$/i.test(f));
+    const materials = all.filter((f) => /\.(md|markdown|txt|png|jpe?g|webp|gif|srt|vtt)$/i.test(f));
+    const rec = this.recording();
     const s = await this.session('planner', plannerSystem(this.o.style, this.o.brief.preferences, this.o.brief.styleNotes, this.o.brief.brand, userAssets(this.project.dir)) + this.canvas('planner'), MAX.planTurns, carry ? ref : undefined);
     // the transcript is named before the first turn, not once the exchange is over (it was: a run lost mid-exchange had
     // nothing to carry on from)
@@ -641,7 +685,7 @@ export class Director {
     };
     let r = await this.send(s, carry
       ? storyboardResumed(begun) + ' ' + replyNote(this.replyLang(), this.filmLang())
-      : storyboardPrompt(this.o.brief, this.o.style, materials, picturePlanNote(this.pictureStyle(), this.own())) + (begun ? storyboardFound : ''), undefined, PLAN_THINKING);
+      : storyboardPrompt(this.o.brief, this.o.style, materials, picturePlanNote(this.pictureStyle(), this.own())) + (rec ? recordingNote('storyboard', rec) : '') + (begun ? storyboardFound : ''), undefined, PLAN_THINKING);
     this.state.planner = s.ref; this.save();
     // a turn can end without the file (seen: a gateway answering a one-token "." mid-turn); ask once more, as for pages
     if (!this.project.exists('storyboard.json') && r.stopReason !== 'max_turns') r = await this.send(s, 'storyboard.json does not exist yet; write it, then stop and report. ' + replyNote(this.replyLang(), this.filmLang()), undefined, PLAN_THINKING);
@@ -677,7 +721,8 @@ export class Director {
     this.state.stage = 'script'; this.save();
     this.serverMeta();
     const s = await this.session('planner', plannerSystem(this.o.style, this.o.brief.preferences, this.o.brief.styleNotes, this.o.brief.brand, userAssets(this.project.dir)) + this.canvas('planner'), MAX.planTurns, this.here(this.state.planner));
-    let r = await this.send(s, scriptPrompt(feedback, this.o.brief) + this.unseen('planner'), undefined, PLAN_THINKING);
+    const rec = this.recording();
+    let r = await this.send(s, scriptPrompt(feedback, this.o.brief) + (rec ? recordingNote('script', rec) : '') + this.unseen('planner'), undefined, PLAN_THINKING);
     this.state.planner = s.ref; this.save();
     let check: Awaited<ReturnType<Project['scriptCheck']>>;
     for (let ask = 0; ; ask++) {
@@ -693,7 +738,14 @@ export class Director {
       // the narration is never sent back for its length: the planner fits it as it writes (the storyboard's pages are
       // held to the length), and a rewrite to trim or fill it cost more than the film's own words (2026-10-29: ten
       // rounds of trimming a pasted script, ~100 credits)
-      if (!missing.length) break;
+      // a recorded film: its lines must say the recording's words, or the narration cannot be cut from it
+      const off = missing.length ? undefined : await this.offRecording();
+      if (!missing.length && !off) break;
+      if (off) {
+        if (ask === MAX.scriptFix) this.fail('script', this.say(`口播和你的录音对不上：${off}`, `The narration does not match your recording: ${off}`));
+        r = await this.send(s, `script.js does not say what the user's recording says: ${off}. The cues, read in order across the pages, must say exactly the words of materials/${rec!.subtitles}, nothing added, left out or reworded. Fix script.js, run node engine/tools/script.mjs and stop. ` + replyNote(this.o.brief.replyLang, this.o.brief.lang), undefined, PLAN_THINKING);
+        continue;
+      }
       if (ask === MAX.scriptFix) this.fail('script', this.say(`口播没有写完：分镜里的 ${missing.join('、')} 没有口播`, `The narration is unfinished: ${missing.join(', ')} of the storyboard ha${missing.length > 1 ? 've' : 's'} no narration`) + (r.error ? ` (${r.error})` : ''));
       r = await this.send(s, `script.js has no narration for ${missing.join(', ')}: every page of storyboard.json needs its entry in PAGES, in the storyboard's order, with the same id. Add the missing pages and keep the ones already written, then run node engine/tools/script.mjs and stop. ` + replyNote(this.replyLang(), this.filmLang()), undefined, PLAN_THINKING);
     }
@@ -766,7 +818,7 @@ export class Director {
     const gl = this.webgl();
     // a film that ends on its brand's sign-off holds longer after its last line, so the logo is seen in silence
     const signOff = (() => { try { return signsOff(this.o.brief.brand, this.project.storyboard().pages); } catch { return false; } })();
-    this.setMeta({ ...(this.state.music === 'done' ? { music: { f: MUSIC_FILE, vol: 0, duck: MUSIC_DUCK } } : {}), style: this.o.style, lang: this.filmLang(), portrait: this.o.brief.portrait || undefined, voice: this.o.voice, gap: 0.8, pace: { maxHold: 1.0, gap: 0.8, ...(signOff ? { tail: SIGN_OFF_HOLD } : {}) }, extras: list, look: this.o.look ?? this.designed()?.look, mark: cornerMark(this.o.brief.brand, signOff) ?? false, ...gl });
+    this.setMeta({ ...(this.state.music === 'done' ? { music: { f: MUSIC_FILE, vol: 0, duck: MUSIC_DUCK } } : {}), style: this.o.style, lang: this.filmLang(), portrait: this.o.brief.portrait || undefined, voice: this.recording() ? { speaker: RECORDED_SPEAKER } : this.o.voice, gap: 0.8, pace: { maxHold: 1.0, gap: 0.8, ...(signOff ? { tail: SIGN_OFF_HOLD } : {}) }, extras: list, look: this.o.look ?? this.designed()?.look, mark: cornerMark(this.o.brief.brand, signOff) ?? false, ...gl });
   }
 
   /** a style drawn in three.js: the vendors its films load (three, and any the page agents added) */
@@ -1287,13 +1339,13 @@ export class Director {
   async narrate() {
     this.emit({ type: 'stage', stage: 'narrate', status: 'start' });
     this.state.stage = 'narrate'; this.save();
-    if (!this.o.tts || !this.o.voice) {
+    if (!this.voiced()) {
       this.state.stage = 'pages'; this.save();
       this.emit({ type: 'stage', stage: 'narrate', status: 'skipped', detail: this.say('这条视频不配音，按估算时长', 'No voice for this film; using estimated timing') });
       return;
     }
     this.serverMeta();
-    const r = await narrate(this.o.dir, { tts: this.o.tts, voice: this.o.voice, signal: this.o.signal, child: childCmd, files: projectFiles, onProgress: (e) => this.emit({ type: 'narrate', ...e }) });
+    const r = await this.speak((e) => this.emit({ type: 'narrate', ...e }));
     await this.commit(this.say('配音', 'Voice'));
     this.state.stage = 'pages'; this.save();
     this.emit({ type: 'stage', stage: 'narrate', status: 'done', detail: `${r.duration.toFixed(1)}s${r.warnings.length ? '；' + r.warnings.join('；') : ''}` });
@@ -1321,7 +1373,8 @@ export class Director {
 
   /** the narration on disk was spoken by another voice than the film's (or the film had none until now) */
   voiceStale(): boolean {
-    if (!this.o.tts || !this.o.voice) return false;
+    // a recorded film keeps the person's own voice: a voice picked for it changes nothing
+    if (!this.o.tts || !this.o.voice || this.recording()) return false;
     let spoken: string | undefined;
     try { spoken = /"speaker":"([^"]*)"/.exec(this.project.read('voice.js'))?.[1]; } catch { /* never narrated */ }
     return spoken !== this.o.voice.speaker;
@@ -1413,7 +1466,7 @@ export class Director {
     this.wordsChanged = words;
     if (words) {
       this.serverMeta();
-      if (this.o.tts && this.o.voice) await narrate(this.o.dir, { tts: this.o.tts, voice: this.o.voice, signal: this.o.signal, child: childCmd, files: projectFiles });   // unchanged lines cost nothing
+      if (this.voiced()) await this.speak();   // unchanged lines cost nothing
       await this.commit(this.say('照用户的意见改口播', 'Narration changed as the user asked'));
     } else if (plan) await this.commit(this.say('照用户的意见改分镜', 'Storyboard changed as the user asked'));
     this.state.revision = { [first]: note ?? change };
@@ -1916,7 +1969,7 @@ export class Director {
     this.emit({ type: 'stage', stage: 'render', status: 'start' });
     this.serverMeta();
     // a narrated film must carry its narration: check before spending minutes on frames
-    if (this.o.voice && !/\bvoice:\s*\{/.test(this.project.read('script.js'))) this.fail('render', this.say('口播脚本里丢了配音设置，已停止渲染', 'The narration script lost its voice settings; rendering stopped'));
+    if (this.voiced() && !/\bvoice:\s*\{/.test(this.project.read('script.js'))) this.fail('render', this.say('口播脚本里丢了配音设置，已停止渲染', 'The narration script lost its voice settings; rendering stopped'));
     const out = await this.project.render({ workers: o.workers, signal: this.o.signal, onLine: (line) => { if (!/^\[(chunk|seg)-/.test(line)) this.emit({ type: 'render', line }); } })
       .catch((e: Error) => {
         // render.mjs draws a share again when its browser stops answering; a second stall ends the export, in words
@@ -2023,7 +2076,7 @@ export class Director {
       }
       this.emit({ type: 'note', text: this.say('只改了文字，画面不用重画', 'Only the words change; no page is redrawn') });
       this.serverMeta();
-      if (this.o.tts && this.o.voice) await narrate(this.o.dir, { tts: this.o.tts, voice: this.o.voice, signal: this.o.signal, child: childCmd, files: projectFiles });
+      if (this.voiced()) await this.speak();
       this.state.exported = false; this.save();
       await this.review();
       this.state.change = undefined; this.save();
@@ -2033,7 +2086,7 @@ export class Director {
     const which = this.say(nums.map((n) => `第 ${n} 页`).join('、'), (nums.length > 1 ? 'pages ' : 'page ') + nums.join(', '));
     this.emit({ type: 'note', text: direct ? this.say(`直接改${which}的画面，其余的保持不变`, `Changing the picture on ${which}; everything else stays as it is`) : this.say(`要重画${which}，其余的保持不变`, `Redrawing ${which}; everything else stays as it is`) });
     this.serverMeta();
-    if (this.o.tts && this.o.voice) await narrate(this.o.dir, { tts: this.o.tts, voice: this.o.voice, signal: this.o.signal, child: childCmd, files: projectFiles });   // cached pages cost nothing
+    if (this.voiced()) await this.speak();   // cached pages cost nothing
     // a page whose plan says no more than its id is changed as the user asked
     this.state.revision = Object.fromEntries(plan.map((p) => [p.id, p.note ?? request]));
     this.state.exported = false;
@@ -2141,7 +2194,7 @@ ${request}
 
 Decide which pages to change and how: change only the pages that need it (usually 1–2, and every page the user's words reach when they ask for more). Touch script.js only when the user asks to change the narration; then change the matching cues and keep their number the same.
 When the user asks for more than a page can hold (everything, more detail, a full review, more examples), add pages instead of packing one: each new page gets an id after the last one, its entry in storyboard.json and its cues in script.js (3–8 short lines, like the others), and goes in the plan with a note of what it shows. Add as many as the request needs; one page per topic is a good measure.
-${[voiceNote('revise', this.o.brief.voice), langNote('revise', this.filmLang(), this.replyLang()).trim()].filter(Boolean).join('\n')}${this.revisionPictureNote()}
+${[voiceNote('revise', this.o.brief.voice), this.revisionRecordingNote(), langNote('revise', this.filmLang(), this.replyLang()).trim()].filter(Boolean).join('\n')}${this.revisionPictureNote()}
 Write the decision to ${PLAN_FILE}: { "pages": [{ "id": "p03", "note": "the change for the page agent, down to objects and actions" }] }, with the page ids exactly as in the storyboard, then tell the user in one sentence what you will change.
 Always write the file. When no page's picture changes, write { "pages": [] }: for a change to the narration alone (in script.js), a question, thanks, or something a change can't do here (another style, the voice's speed), which you then tell the user in a sentence or two.
 The storyboard and script.js${named.length ? ' and the code of the pages mentioned' : ''} are given below; don't read them again. Read pages/<id>.js for other pages only if you need to.
@@ -2174,7 +2227,7 @@ ${request}
 Take this as a direction for the whole film, not only its first page, and make the film follow it:
 - When it is about what is said or how (an opening hook, a framing, what is linked or kept apart, what is left out or must be in, the order), change script.js and storyboard.json to match, on every page it reaches. The pages after the first are not drawn yet, so change their storyboard entries and their narration freely; a page's cues may be added or removed. Add pages (ids after the last one, each with its storyboard entry and its cues) only when the request needs more than the pages hold. Keep the ids of the pages that stay.
 - When it is about the picture alone, leave both files as they are.
-${[voiceNote('revise', this.o.brief.voice), langNote('revise', this.filmLang(), this.replyLang()).trim()].filter(Boolean).join('\n')}${this.revisionPictureNote()}
+${[voiceNote('revise', this.o.brief.voice), this.revisionRecordingNote(), langNote('revise', this.filmLang(), this.replyLang()).trim()].filter(Boolean).join('\n')}${this.revisionPictureNote()}
 Then write ${PLAN_FILE} with what the first page's agent must change, down to objects and actions: { "pages": [{ "id": "<the first page's id>", "note": "…" }] }. Then tell the user in one or two sentences what you changed: the narration, the plan of the pages, the first page.
 The storyboard and script.js are given below; don't read them again. Don't look into the engine, take screenshots or run tools other than to edit the files.
 

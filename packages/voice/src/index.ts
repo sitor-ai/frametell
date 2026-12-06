@@ -1,2 +1,3 @@
 export { narrate, scriptData, mediaDuration, directChild, type NarrateOptions, type NarrateResult, type ChildCmd, type ProjectFiles, type ScriptData } from './narrate.js';
 export { volcengineTts, volcengineResources, seedTts3Voice, VoiceNotFound, elevenLabsTts, listElevenLabsVoices, ElevenLabsError, ELEVENLABS_DEFAULT_VOICES, type ElevenLabsProblem, bundledSample, VOLCENGINE_VOICES, type TtsProvider, type Voice, type SynthOptions, type SynthResult, type WordTime } from './tts.js';
+export { parseSubtitles, recordingMismatch, RECORDING_AUDIO, SUBTITLES, RECORDED_SPEAKER, type Recording, type SubtitleLine } from './recording.js';
