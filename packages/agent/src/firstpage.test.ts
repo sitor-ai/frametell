@@ -25,7 +25,7 @@ function artist(asked: Record<string, string[]>, routes: unknown[] = [], planner
           fs.writeFileSync(f, fs.existsSync(f) ? fs.readFileSync(f, 'utf8') + '// changed\n' : PAGE(id));
         }
         if (s.name === 'reviser') planner?.(text, s.cwd);
-        if (s.name === 'route') { const a = routes.shift(); return { text: '', stopReason: 'done', usage: {}, answers: a ? [{ name: 'route', args: a }] : [] } as never; }
+        if (s.name === 'route') { const a = routes.shift(); return { ok: true, text: a ? JSON.stringify(a) : '', stopReason: 'done', usage: {}, answers: [] } as never; }
         return { text: 'done', stopReason: 'done', usage: {}, answers: s.name.startsWith('check-') ? [{ name: 'verdict', args: { pass: true, problems: [] } }] : [] } as never;
       } };
     },
@@ -109,7 +109,7 @@ test('a run picked up at the wait says it again when the log moved past it (a pa
 });
 
 test('「继续」 at the first page is a go-ahead, not a question answered while nothing is drawn', async () => {
-  const f = film({ routes: [{ change: false, question: false, go: true, reply: '' }] });
+  const f = film({ routes: [{ kind: 'go', reply: '' }] });
   f.d.state.stage = 'pages';
   let waits = 0;
   await f.d.firstPage(async () => (++waits === 1 ? '继续制作啊' : '线条再粗一点'));
@@ -121,13 +121,17 @@ test('「继续」 at the first page is a go-ahead, not a question answered whil
 });
 
 test('a question at the first page is answered and the page waits on, not redrawn; a change with a question is both', async () => {
-  const f = film({ routes: [{ change: false, question: true, reply: 'Each page takes about a minute.' }, { change: true, question: true, reply: 'Sure.' }] });
+  const f = film({ routes: [{ kind: 'question', reply: 'Each page takes about a minute.' }, { kind: 'both', reply: 'Sure.' }] });
   f.d.state.stage = 'pages';
   const answers = ['how long does each page take?', '线条再粗一点，可以吗？', undefined];
   await f.d.firstPage(async () => answers.shift());
   const notes = f.events.filter((e): e is Extract<StudioEvent, { type: 'note' }> => e.type === 'note').map((e) => e.text);
   assert.equal(notes[0], 'Each page takes about a minute.');
   assert.ok(notes.includes('Sure.'));
+  // the question's reply is an answer (the panel shows the wait again); the both's is not: the page is redrawn
+  const said = f.events.filter((e): e is Extract<StudioEvent, { type: 'note' }> => e.type === 'note');
+  assert.equal(said.find((e) => e.text === 'Each page takes about a minute.')?.answer, true);
+  assert.equal(said.find((e) => e.text === 'Sure.')?.answer, undefined);
   // the question drew nothing and was not said again as a wait; the change redrew the first page once and waited again
   assert.equal(f.asked['page-p01'].length, 2);
   assert.doesNotMatch(f.asked['page-p01'].join('\n'), /how long does each page take/);

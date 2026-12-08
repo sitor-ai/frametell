@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { narrate, parseSubtitles, recordingMismatch, scriptData, RECORDED_SPEAKER, RECORDING_AUDIO, SUBTITLES, type TtsProvider } from '@frametell/voice';
 import { Project, childCmd, projectFiles, type LintIssue, type LintKind, type PageTiming, type Storyboard, type Renderer } from './project.js';
-import { FLAG, canvasSection, KIT_CHANGE, langTag, ROUTE, VERDICT, fixPrompt, laneNote, kitChangeAsk, kitChangePrompt, kitChangeSystem, kitFixPrompt, kitPrompt, kitReviewNote, kitReviewerPrompt, kitSystem, langNote, voiceNote, pagePrompt, pageSystem, plannerSystem, replyNote, reviewPrompt, reviewerPrompt, reviewerSystem, routeAsk, routeSystem, scriptPrompt, recordingNote, storyboardFixPrompt, storyboardPrompt, verdictAgain, type Brief, type CreditFacts, type FilmFacts, type Problem } from './prompts.js';
+import { FLAG, canvasSection, KIT_CHANGE, langTag, VERDICT, fixPrompt, laneNote, kitChangeAsk, kitChangePrompt, kitChangeSystem, kitFixPrompt, kitPrompt, kitReviewNote, kitReviewerPrompt, kitSystem, langNote, voiceNote, pagePrompt, pageSystem, plannerSystem, replyNote, reviewPrompt, reviewerPrompt, reviewerSystem, scriptPrompt, recordingNote, storyboardFixPrompt, storyboardPrompt, verdictAgain, type Brief, type CreditFacts, type FilmFacts, type Problem } from './prompts.js';
 import { KIT_CHECK_FILE, KIT_FILE, KIT_KEPT, kitCell, kitCheckPage, kitIssues, kitLocate, kitPart, kitPartCheck, kitPlan, kitStage, kitTimes, kitWanted, type KitItem, type KitPart } from './kit.js';
 import { drawingSession, sourceReading } from './anomaly.js';
 import { addUsage, emptyUsage, type AgentRuntime, type AgentSession, type SessionOptions, type Thinking, type TokenUsage, type TurnResult } from './runtime/types.js';
@@ -17,6 +17,7 @@ import { assetPath, assetsOn, userAssets } from './assets.js';
 import { inkScript } from './ink.js';
 import { sceneJpeg } from './shown.js';
 import { choose, type Decider } from './decide.js';
+import { readMessage, type MessageRoute } from './intent.js';
 import { CAST, PICTURES_DIR, PICTURES_MANIFEST, cutOut, inkPath, cutOutTrouble, lookPrefix, pictureFile, pictureIssues, pictureKey, ledPage, picturePageNote, picturePath, picturePlan, picturePlanNote, picturePrompt, pictureReviewNote, pictureSize, pictureStyle, picturesOn, readPictures, sniffPicture, type ImageProvider, type Picture, type PicturePlan, type Pictures, type RefMode } from './pictures.js';
 import { ENGINE_DIR } from '@frametell/engine/tools/project.mjs';
 import { freeze, openIn, readIn, writeIn } from './projectfs.js';
@@ -46,6 +47,9 @@ export interface DirectorOptions {
    * a page is not passed by the eyes that made it. Absent: the page model, in a fresh session
    */
   reviewer?: { runtime: AgentRuntime; prices?: Prices };
+  /** what reads a message the user types and writes its reply (route): one short answer, so a fast model. Absent: the
+   *  reviewer's */
+  reply?: { runtime: AgentRuntime; prices?: Prices };
   /** this film's own colours and fonts (META.look), written into script.js with the other server-owned fields */
   look?: Look;
   /** page sessions running at once */
@@ -308,22 +312,11 @@ const CHANGE_KINDS = {
   film: 'beyond the pages pointed at: the whole film, adding pages, its length, pace, language, style or overall story',
   talk: 'no change to the video: a question, thanks, asking for text such as a title or caption, or saying not to change anything',
 };
-/** what a message the user sends mid-run is (route): only a change or a go-ahead it is sure of skips the model's reading */
-const MESSAGE_QUESTION = 'A user typed this into the message box of their explainer video while it is being made. What is it?';
-const MESSAGE_KINDS: Record<string, string> = {
-  change: 'an instruction for the film: something to make, add, leave out or do differently (how it looks, what is said, its length, voice or style), material or a script to use, or a correction',
-  question: 'needs an answer and changes nothing: a question about the film, its progress, time, credits or cost, or a remark or complaint that names nothing to change',
-  both: 'asks for a change and also asks a question',
-  go: 'only tells the film, which is waiting for them, to go on: continue, start, go ahead, looks good, fine as it is',
-};
-const MESSAGE_SURE = 0.85;
 /** what reaching a component means (kitReached): its own look, not where a page puts it */
 const KIT_CRITERIA = { true: 'the change is to how this thing itself looks or is drawn: its colour, shape, parts, size, style', false: 'the change is to the page alone (where things are, the camera, the background, a label, the pacing), or to something else' };
 const KIT_SURE = 0.85;
 /** how sure the decision model must be of a kind to act on it (on 40 real changes: the clear ones 0.8–1, the vague below 0.6) */
 const CHANGE_SURE = 0.7;
-/** what a message mid-run is: a change for the film (noted for the sessions), a question (answered with `reply`), or both */
-export type MessageRoute = { kind: 'change' | 'question' | 'both' | 'go'; reply?: string };
 /** what the page agent said with its flag tool, if it used it */
 const flagOf = (r: TurnResult) => r.answers.find((a) => a.name === FLAG.name)?.args.reason as string | undefined;
 
@@ -396,30 +389,29 @@ export class Director {
     this.save();
   }
   /**
-   * What a message the user sends mid-run is, as the model's route call says: a change for the film, a question that
-   * needs only a reply, or both (with the reply). One short session on the reviewer's model, with no tools. Anything
-   * that goes wrong (no call, a failed turn, a stop, a question with no reply) reads it as a change, as every message
-   * was before: an instruction is never lost. `credits`: what a hosted service knows of the account, for a question
-   * about what is left to pay.
+   * What a message the user sends mid-run is (intent.ts): a change for the film, a question that needs only a reply,
+   * both (with the reply), or a go-ahead while the film waits. The decision model first; the reply, and what it isn't
+   * sure of, one short answer on the reply model (`reply`, else the reviewer's), with no tools. Anything that goes
+   * wrong reads it as a change, as every message was before: an instruction is never lost. `credits`: what a hosted
+   * service knows of the account, for a question about what is left to pay.
    */
   async route(text: string, credits?: CreditFacts): Promise<MessageRoute> {
-    // what the decision model is sure of needs no session: a change is passed on as it is, and a go-ahead at the
-    // first page's wait goes ahead. Only a message that needs words back (a question, a remark), or one it isn't sure
-    // of, is read by the model below, which writes the reply
-    const waiting = this.state.stage === 'pages' && this.state.firstPage === 'waiting';
-    const kind = await choose(this.o.decide, { message: text.trim(), filmWaitingForTheUser: waiting }, MESSAGE_QUESTION, waiting ? MESSAGE_KINDS : Object.fromEntries(Object.entries(MESSAGE_KINDS).filter(([k]) => k !== 'go')), this.o.signal).catch((e) => { if (stopped(e)) throw e; return undefined; });
-    if (kind && kind.p >= MESSAGE_SURE && (kind.choice === 'change' || kind.choice === 'go')) return { kind: kind.choice };
-    let s: AgentSession | undefined;
+    const r = await readMessage(text, !!this.waitingFor(), () => this.facts(), { decide: this.o.decide, write: (system, prompt) => this.write(system, prompt), credits, replyLang: this.replyLang(), signal: this.o.signal })
+      .catch((e): MessageRoute => { if (stopped(e)) throw e; return { kind: 'change' }; });
+    return r.reply ? { kind: r.kind, reply: r.reply } : { kind: r.kind };
+  }
+  /** what the film waits for the user on, if anything: its storyboard, or its first page */
+  private waitingFor(): FilmFacts['waiting'] {
+    if (this.state.stage === 'approval') return 'storyboard';
+    return this.state.stage === 'pages' && this.state.firstPage === 'waiting' ? 'first_page' : undefined;
+  }
+  /** one short answer for the message reader: a session of one turn with no tools, on the reply model, thinking off */
+  private async write(system: string, prompt: string): Promise<string | undefined> {
+    const s = await this.session(ROUTE_SESSION, system, 1, undefined, undefined, { tools: 'none' });
     try {
-      s = await this.session(ROUTE_SESSION, routeSystem, MAX.reviewerTurns, undefined, undefined, { tools: 'none', answers: [ROUTE] });
-      const r = await this.send(s, routeAsk(text, await this.facts(), credits, this.replyLang()), undefined, REVIEWER_THINKING);
-      const a = r.answers.find((x) => x.name === ROUTE.name)?.args as { change?: unknown; question?: unknown; go?: unknown; reply?: unknown } | undefined;
-      const reply = typeof a?.reply === 'string' && a.reply.trim() ? a.reply.trim() : undefined;
-      // only telling the film to go on (「继续」 at the first page's wait): a go-ahead, with nothing to change
-      if (a?.go === true && a.change !== true) return { kind: 'go', ...(reply ? { reply } : {}) };
-      if (a?.question === true && reply) return { kind: a.change === true ? 'both' : 'question', reply };
-    } catch { /* read as a change */ } finally { await s?.close().catch(() => {}); }
-    return { kind: 'change' };
+      const r = await this.send(s, prompt, undefined, 'off');
+      return r.ok ? r.text : undefined;
+    } finally { await s.close().catch(() => {}); }
   }
   /** what the director knows of the film right now, for a question about it: never throws, says what it can */
   private async facts(): Promise<FilmFacts> {
@@ -436,7 +428,7 @@ export class Director {
       pagesTotal,
       durationSec: durationSec ?? (this.o.brief.durationSec || undefined),
       planned: durationSec !== undefined,
-      ...(this.state.stage === 'pages' && this.state.firstPage === 'waiting' ? { waiting: 'first_page' as const } : {}),
+      ...(this.waitingFor() ? { waiting: this.waitingFor() } : {}),
       ...(cost.amount > 0 ? { cost } : {}),
     };
   }
@@ -551,7 +543,8 @@ export class Director {
     // a page that failed before is drawn again by the film's own model: the same model, asked the same way, failed the
     // same pages again on every Continue
     if (name.startsWith('page-') && this.redraw.has(name.slice(5))) return { runtime: this.o.runtime, prices: this.o.prices };
-    // reading a message mid-run is one short answer, like a verdict: the reviewer's (cheapest) model
+    // reading a message mid-run is one short answer: the reply model (a fast one), else the reviewer's (cheapest)
+    if (name === ROUTE_SESSION && this.o.reply) return this.o.reply;
     if (name.startsWith('check-') || name === ROUTE_SESSION) return this.o.reviewer ?? this.o.pages ?? { runtime: this.o.runtime, prices: this.o.prices };
     return this.o.pages && (name.startsWith('page-') || name === 'review' || name.startsWith('kit-')) ? this.o.pages : { runtime: this.o.runtime, prices: this.o.prices };
   }
@@ -1432,7 +1425,7 @@ export class Director {
       // a question about the film is answered and the first page waits on, as it was (its wait running on, not said
       // again); a change, or a message that can't be read, is made as before, and with a question in it, answered too
       const heard = await this.route(change);
-      if (heard.reply) this.emit({ type: 'note', text: heard.reply });
+      if (heard.reply) this.emit({ type: 'note', text: heard.reply, ...(heard.kind === 'question' ? { answer: true as const } : {}) });
       if (heard.kind === 'question') { said = true; continue; }
       // 「继续」「开始吧」: the user goes ahead, as from the card
       if (heard.kind === 'go') break;

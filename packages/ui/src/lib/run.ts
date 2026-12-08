@@ -77,6 +77,9 @@ export interface Picture {
 /** a picture the storyboard asks for (look.pictures): read loosely, the look is the director's own JSON */
 export interface PicturePlan { id: string; kind: string; what: string; shape: 'wide' | 'tall' | 'square' | 'film' | 'reel' }
 
+/** events after which what the user's last words changed is the film's state, whatever the reply says */
+const MOVED_ON = new Set(['stage', 'page', 'approval', 'first_page', 'went_on', 'ready', 'paused', 'resumed', 'done']);
+
 export interface RunView {
   seq: number;
   stages: Record<Stage, { status: StageStatus; startedAt?: number; endedAt?: number; detail?: string }>;
@@ -114,6 +117,9 @@ export interface RunView {
   current?: Stage;
   /** set from a change request on a finished film until the redraw starts: the director is deciding which pages to redo */
   revising?: number;
+  /** what the last thing the user said changed here, kept until it is known what it was: a reply that changes nothing
+   *  (note.answer) puts it back, so a question at a wait leaves the wait there and one to a finished film starts nothing */
+  said?: { awaitingApproval: boolean; firstPage?: { page: string }; revising?: number; startedAt?: number; card?: number };
   /** what the director (or a page agent) is doing right now, in plain words, and since when */
   /** `updated`: the latest streamed progress (a long silence after thinking means the answer is being written);
    *  `page`: the page session doing it; `thinking` / `writing`: thinking, or writing an answer that shows only when whole;
@@ -161,6 +167,8 @@ function step(v: RunView, e: LoggedEvent): RunView {
     const i = r.feed.map((f) => f.kind === 'first_page').lastIndexOf(true);
     if (i >= 0 && answer) r.feed = r.feed.map((f, j) => (j === i ? { ...f, answer } as FeedItem : f));
   };
+  // the film moved on since the user spoke: what their words changed is not put back by a later answer
+  if (MOVED_ON.has(e.type)) r.said = undefined;
   switch (e.type) {
     case 'stage': {
       // after the film is finished, rendering is an export, not a step of making it: one line in the conversation
@@ -292,14 +300,26 @@ function step(v: RunView, e: LoggedEvent): RunView {
     case 'cost': r.cost = { amount: e.amount, currency: e.currency, usage: e.usage }; return r;
     case 'gate': r.gate = e; return r;
     case 'error': r.error = e.message; push({ kind: 'error', key, message: e.message, at }); return r;
-    case 'user':
+    case 'user': {
+      const card = r.firstPage ? r.feed.map((f) => f.kind === 'first_page').lastIndexOf(true) : -1;
+      r.said = { awaitingApproval: r.awaitingApproval, firstPage: r.firstPage, revising: r.revising, startedAt: r.startedAt, ...(card >= 0 ? { card } : {}) };
       // at the storyboard or the first page, saying something is the change request
       if (r.firstPage) leaveFirst('change');
       else if (r.awaitingApproval) r.awaitingApproval = false;
       // after the film, a change request: its own round (a switch of voice alone is not planned: it narrates right away)
       else if ((r.ready || r.video) && !r.current && !r.exporting && (e.text || e.refs?.some((x) => x.kind !== 'voice'))) { r.revising = at; r.startedAt = at; }
       push({ kind: 'user', key, text: e.text, refs: e.refs, at }); return r;
-    case 'note': push({ kind: 'note', key, text: e.text, at }); return r;
+    }
+    case 'note': {
+      // the reply to what the user said, which changes nothing: what waited waits again, a finished film is at rest
+      const b = e.answer ? r.said : undefined;
+      if (b) {
+        r.awaitingApproval = b.awaitingApproval; r.firstPage = b.firstPage; r.revising = b.revising; r.startedAt = b.startedAt;
+        if (b.card !== undefined) r.feed = r.feed.map((f, j) => (j === b.card ? { ...f, answer: undefined } as FeedItem : f));
+      }
+      if (e.answer) r.said = undefined;
+      push({ kind: 'note', key, text: e.text, at }); return r;
+    }
     case 'revised': push({ kind: 'revised', key, pages: e.pages, at }); return r;
     case 'kit':
       if (e.status === 'start') push({ kind: 'kit', key, at });

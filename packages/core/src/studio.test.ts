@@ -647,3 +647,44 @@ test('a wait gone on unanswered is still the wait in the log: a run picked up fr
   assert.equal(lastStep([{ type: 'first_page' }, { type: 'went_on' }])?.type, 'first_page');
   assert.equal(lastStep([{ type: 'approval' }, { type: 'went_on' }, { type: 'note' }])?.type, 'approval');
 });
+
+test('a message the host has read already: a question is answered and nothing moves; a go-ahead or a change answers the wait', async () => {
+  const { Projects } = await import('./runner.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-heard-'));
+  try {
+    const store = new Projects(dir, memoryConfig(), undefined, undefined, undefined, undefined, { waitMs: 0, here: true });
+    const p = store.create({ title: 'T', topic: 't', style: 'whiteboard', durationSec: 60, model: 'anthropic/x', lang: 'zh' } as never, []);
+    type R = { gate?: (f?: string) => void; status: string; say(t: string, refs?: unknown[], c?: unknown, h?: unknown): boolean };
+    const r = store.runner(p.id) as unknown as R;
+    const state = (s: object) => fs.writeFileSync(path.join(store.dir(p.id), '.studio', 'state.json'), JSON.stringify({ pages: {}, ...s }));
+    const log = () => fs.readFileSync(path.join(store.dir(p.id), '.studio', 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { type: string; text?: string; answer?: boolean });
+    const settle = () => new Promise((ok) => setTimeout(ok, 10));
+    // at the storyboard: a question is answered, the storyboard still waits
+    state({ stage: 'approval' });
+    let answered: string | undefined | 'none' = 'none';
+    r.gate = (f) => { answered = f; };
+    r.status = 'awaiting_approval';
+    assert.equal(r.say('要多久？', [], undefined, { kind: 'question', reply: '大约五分钟。' }), true);
+    await settle();
+    assert.equal(answered, 'none');
+    assert.equal(r.status, 'awaiting_approval');
+    assert.deepEqual(log().slice(-2).map((e) => [e.type, e.text, e.answer]), [['user', '要多久？', undefined], ['note', '大约五分钟。', true]]);
+    // a go-ahead goes ahead, with no changes
+    r.say('继续', [], undefined, { kind: 'go' });
+    await settle();
+    assert.equal(answered, undefined);
+    // a both: its reply said, and the change sent to the storyboard
+    answered = 'none'; r.gate = (f) => { answered = f; }; r.status = 'awaiting_approval';
+    r.say('第二页删掉，要多久？', [], undefined, { kind: 'both', reply: '好的，记下了。' });
+    await settle();
+    assert.equal(answered, '第二页删掉，要多久？');
+    assert.deepEqual(log().slice(-1).map((e) => [e.type, e.text, e.answer]), [['note', '好的，记下了。', undefined]]);
+    // a finished film: a question starts nothing
+    state({ stage: 'done' });
+    r.gate = undefined; r.status = 'done';
+    r.say('谢谢！', [], undefined, { kind: 'question', reply: '不客气！' });
+    await settle();
+    assert.equal(r.status, 'done');
+    assert.deepEqual(log().slice(-1).map((e) => [e.type, e.answer]), [['note', true]]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

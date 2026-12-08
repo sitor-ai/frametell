@@ -149,14 +149,15 @@ export function researchPlan(meta: ProjectMeta, cfg: Config, reach: ResearchReac
 
 type Model = { runtime: AgentRuntime; prices: Prices };
 /** the director's runtime, the pages' and the reviewer's when the film uses other models, and the research's when it has any */
-async function buildRuntime(meta: ProjectMeta, cfg: Config, research?: boolean): Promise<Model & { pages?: Model; reviewer?: Model; research?: Model }> {
+async function buildRuntime(meta: ProjectMeta, cfg: Config, research?: boolean): Promise<Model & { pages?: Model; reviewer?: Model; research?: Model; reply?: Model }> {
   applyProxy(cfg.proxy);
   // the user's own base URL per provider and the model ids they typed in are applied by the catalog
   // only the film's own providers' lists: every keyed provider's took seconds (12 s seen), and one that hangs held the
   // run from starting
   // research runs on the cheaper model: the one set for it, else the pages', else the director's
   const researchRef = research ? cfg.defaults.researchModel || meta.pageModel || meta.model : undefined;
-  const only = [meta.model, meta.pageModel, meta.reviewModel, researchRef].filter((m): m is string => !!m).map((m) => m.split('/')[0]);
+  const replyRef = cfg.defaults.replyModel;
+  const only = [meta.model, meta.pageModel, meta.reviewModel, researchRef, replyRef].filter((m): m is string => !!m).map((m) => m.split('/')[0]);
   const catalog = await createCatalog({ keys: Object.entries(cfg.keys).map(([providerId, apiKey]) => ({ providerId, apiKey })), custom: cfg.custom, baseUrls: cfg.baseUrls, models: cfg.models, only });
   const one = (ref: string) => {
     const [provider, ...rest] = ref.split('/');
@@ -191,7 +192,10 @@ async function buildRuntime(meta: ProjectMeta, cfg: Config, research?: boolean):
     for (const ref of [researchRef, meta.pageModel, meta.model]) { try { if (ref) { r = one(ref); break; } } catch {} }
     if (r) forResearch = { runtime: piRuntime(catalog.models, r.model), prices: r.prices };
   }
-  return { runtime: piRuntime(catalog.models, model), prices, pages, reviewer, research: forResearch };
+  // the reply model, when there is one: one that is not available (its key removed) leaves replies to the reviewer's
+  let reply: Model | undefined;
+  if (replyRef) { try { const r = one(replyRef); reply = { runtime: piRuntime(catalog.models, r.model), prices: r.prices }; } catch {} }
+  return { runtime: piRuntime(catalog.models, model), prices, pages, reviewer, research: forResearch, reply };
 }
 
 /** where the film's background music is made (ElevenLabs Music, with the ElevenLabs key), when it asked for some */
@@ -523,16 +527,16 @@ class Runner {
       const plan = o.exporting ? undefined : researchPlan(meta, cfg, this.reach);
       // an export draws the film the pages already are: it needs no model, so one that is gone (its provider removed, its
       // key deleted) must not hold it; a model that is asked for anyway says why it can't answer
-      const { runtime, prices, pages, reviewer, research } = await buildRuntime(meta, cfg, !!plan).catch((e: Error) => {
+      const { runtime, prices, pages, reviewer, research, reply } = await buildRuntime(meta, cfg, !!plan).catch((e: Error) => {
         if (!o.exporting) throw e;
         const [provider, ...id] = meta.model.split('/');
         const none: AgentRuntime = { id: 'pi', model: { provider, id: id.join('/') }, open: async () => { throw e; } };
-        return { runtime: none, prices: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, currency: 'USD' } as Prices, pages: undefined, reviewer: undefined, research: undefined };
+        return { runtime: none, prices: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, currency: 'USD' } as Prices, pages: undefined, reviewer: undefined, research: undefined, reply: undefined };
       });
       const { tts, voice, provider } = voiceFor(meta, cfg);
       const music = musicFor(meta, cfg);
       director = new Director({
-        dir, runtime, pages, reviewer, research: plan && research ? { ...research, ...plan } satisfies DirectorOptions['research'] : undefined,
+        dir, runtime, pages, reviewer, reply, research: plan && research ? { ...research, ...plan } satisfies DirectorOptions['research'] : undefined,
         style: meta.style, look: meta.look, prices, tts, voice, concurrency: cfg.defaults.concurrency, images: imagesFor(cfg), decide: decideFor(cfg),
         ...(this.wait.waitMs ? { firstPageWaitMs: this.wait.waitMs } : {}), ...(this.wait.storyboardMs ? { storyboardWaitMs: this.wait.storyboardMs } : {}), firstPageSaid: this.logEndsAtWait(), ...(this.wait.pageChecks ? { pageChecks: this.wait.pageChecks } : {}),
         brief: { durationSec: meta.durationSec, topic: meta.topic, audience: meta.audience, notes: meta.notes, styleNotes: meta.styleNotes, brand: meta.brand, portrait: meta.portrait, lang: meta.lang ?? 'zh', ...(meta.langAuto ? { langAuto: true } : {}), replyLang: this.replyIn(meta), voice: provider, preferences: cfg.preferences, ...(music ? { music: true } : {}) },
@@ -632,7 +636,7 @@ class Runner {
    * for when the run continues. `credits`: what a hosted service knows of the account's credits, for a question about
    * what the film will cost (the engine knows only money).
    */
-  say(said: string, refs: UserRef[] = [], credits?: CreditFacts): boolean {
+  say(said: string, refs: UserRef[] = [], credits?: CreditFacts, heard?: MessageRoute): boolean {
     said = said.trim();
     if (!said && !refs.length) return false;
     this.emit({ type: 'user', text: said, ...(refs.length ? { refs } : {}) });
@@ -648,13 +652,22 @@ class Runner {
       const rest = !!said || refs.some((r) => r.kind !== 'revoice' && r.kind !== 'voice');
       if (this.relines(rest ? text : undefined) || !rest) return true;
     }
-    if (this.gate || this.status === 'awaiting_approval') return this.approve(text, { said: true });
+    // what the host has read the message to be already (a hosted service reads one said to a film at rest before it
+    // opens anything for it): a question is answered and nothing else moves; a go-ahead answers the wait
+    const waits = !!this.gate || this.status === 'awaiting_approval';
+    if (heard?.kind === 'question') { this.answer(heard.reply); return true; }
+    if (heard?.kind === 'go' && waits) return this.approve(undefined, { said: true });
+    // the reply of a both (at the first page the director reads the message again, and says it itself)
+    if (heard?.reply && !(waits && this.stateFirstPageWaiting())) this.emit({ type: 'note', text: heard.reply });
+    // at the storyboard, what the user says is read first: only a change sends it back to the director
+    if (!heard && this.gate && this.director?.stage === 'approval') { void this.atStoryboard(this.director, text, credits); return true; }
+    if (waits) return this.approve(text, { said: true });
     if (this.status === 'running' && this.exporting) {
       this.afterExport.push(text);
       this.emit({ type: 'note', text: this.tr('记下了，导出完就接着改', 'Noted. I’ll make the change once the export finishes.') });
       return true;
     }
-    if (this.status === 'running' && this.director) { void this.heard(this.director, text, credits); return true; }
+    if (this.status === 'running' && this.director) { void this.heard(this.director, text, credits, heard); return true; }
     if (this.status === 'done' || this.stateStage() === 'done') { void this.revise(text); return true; }
     // after an error, what the user writes is how to go on: they typed 「继续」 again and again, and nothing moved. A run
     // the user paused goes on when asked to; anything else waits for it, as a note.
@@ -674,10 +687,30 @@ class Runner {
    * artists, and nobody answered); both, both, with the answer said. A message that can't be read is a change: an
    * instruction is never lost. Noted on the director that read it, whose state is the film's even if the run ended.
    */
-  private async heard(d: Director, text: string, credits?: CreditFacts) {
+  private async heard(d: Director, text: string, credits?: CreditFacts, known?: MessageRoute) {
+    const r = known ?? await d.route(text, credits).catch((): MessageRoute => ({ kind: 'change' }));
+    if (r.kind === 'question') return this.answer(r.reply);
+    d.message(text);
+    // a both read by the host had its reply said already
+    if (!known?.reply) this.emit({ type: 'note', text: r.reply ?? this.tr('收到，接下来的步骤会照这个来', 'Got it. The next steps will follow this.') });
+  }
+
+  /** the reply to a message that changes nothing: whatever waited still waits (the panel shows it again) */
+  private answer(reply: string | undefined) {
+    this.emit({ type: 'note', text: reply || this.tr('收到', 'Got it.'), answer: true });
+  }
+
+  /**
+   * A message at the storyboard, read before it goes anywhere: a question is answered and the storyboard waits on; a
+   * go-ahead goes ahead; a change (or one that can't be read) sends the storyboard back to the director, as every
+   * message there once did. The card may have been answered while it was read: a change is then a note for what follows.
+   */
+  private async atStoryboard(d: Director, text: string, credits?: CreditFacts) {
     const r = await d.route(text, credits).catch((): MessageRoute => ({ kind: 'change' }));
-    if (r.kind === 'change' || r.kind === 'both') d.message(text);
-    this.emit({ type: 'note', text: r.reply ?? this.tr('收到，接下来的步骤会照这个来', 'Got it. The next steps will follow this.') });
+    if (r.kind === 'question') return this.answer(r.reply);
+    if (r.reply) this.emit({ type: 'note', text: r.reply });
+    if (r.kind === 'go') { if (this.gate) this.approve(undefined, { said: true }); return; }
+    if (!this.gate || !this.approve(text, { said: true })) d.message(text);
   }
 
   /**

@@ -50,6 +50,7 @@ export interface Config {
     pageModel?: string;      // the pages' model, when not the director's
     reviewModel?: string;    // the page reviewer's model, when not the pages'
     researchModel?: string;  // the research's model; absent: the pages' (else the director's)
+    replyModel?: string;     // what reads a message the user types and writes its reply (one short answer: a fast model); absent: the reviewer's
     runtime: RuntimeId;
     style: string;
     durationSec: number;

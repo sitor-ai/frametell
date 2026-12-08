@@ -66,7 +66,9 @@ export type StudioEvent =
   /** something the user said to the director (approval feedback, a note while it works, a change after the film) */
   | { type: 'user'; text: string; refs?: UserRef[] }
   /** a short line from the director that isn't a model message: how a user note will be handled, what a revision redraws */
-  | { type: 'note'; text: string }
+  /** `answer`: the reply to what the user just said, which changes nothing: whatever waited for them (the storyboard, the
+   *  first page) still waits, and a finished film stays as it is */
+  | { type: 'note'; text: string; answer?: true }
   /** a change to the finished film is drawn: each page it redrew, by number, with what its agent says it changed (in the
    *  user's language; absent when it said nothing), so a change that looks alike at a glance still says what moved */
   | { type: 'revised'; pages: { id: string; n: number; section?: string; what?: string }[] }

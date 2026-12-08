@@ -457,8 +457,9 @@ export interface FilmFacts {
   /** the narration's length once the script is written (`planned`), else the length asked for */
   durationSec?: number;
   planned?: boolean;
-  /** what the film waits for the user on: 'first_page', its first page drawn alone for them to go ahead or ask for a change */
-  waiting?: 'first_page';
+  /** what the film waits for the user on: 'first_page', its first page drawn alone for them to go ahead or ask for a change;
+   *  'storyboard', its storyboard for them to read */
+  waiting?: 'first_page' | 'storyboard';
   /** what the model turns have cost so far, in the director's currency */
   cost?: { amount: number; currency: string };
 }
@@ -473,30 +474,22 @@ export function creditsToFinish(durationSec: number | undefined, c: CreditFacts)
   return { needed, covered: c.available >= needed };
 }
 
-/**
- * The director's answer to a message mid-run: whether it asks for a change to the film, needs a reply, or both. Two
- * booleans rather than one word to pick: a schema of plain types is one every model service takes.
- */
-export const ROUTE: AnswerTool = {
-  name: 'route',
-  description: "What the user's message is: a change or instruction for the film, a question or remark that needs a reply, or both; and the reply to show them.",
-  parameters: Type.Object({
-    change: Type.Boolean({ description: 'true when the message asks for something in the film to be made or done differently' }),
-    question: Type.Boolean({ description: 'true when the message asks something, or says something that needs an answer rather than a change' }),
-    go: Type.Optional(Type.Boolean({ description: 'true when the film is waiting for the user and the message only tells it to go on (continue, start, go ahead, looks good), with nothing to change' })),
-    reply: Type.String({ description: 'what to tell the user: the answer to their question, short (one to three sentences), in the language they wrote in. Empty when it is only a change' }),
-  }),
-};
-/** who reads a message the user sends while the film is being made */
-export const routeSystem = "You are the director of an explainer film that is being made right now, and you read what the user types into the film's message box. A change or instruction for the film is passed on to the artists drawing it; a question or a remark gets an answer from you. You answer only with the route tool. Answer from the facts you are given; never make up a figure you were not given.";
+/** who reads a message the user types into the film's message box (intent.ts): one short answer, as JSON */
+export const routeSystem = "You read what the user types into the message box of their explainer film. A change or instruction for the film is passed on to the artists who make it; a question or a remark gets a short answer from you. Answer from the facts you are given: never make up a figure you were not given, and never offer what the facts don't say can be done. Answer with JSON only.";
 
-/** what the router is shown: the message, and what is known about the film (and the account, on a hosted service) */
-export function routeAsk(text: string, film: FilmFacts, credits?: CreditFacts, replyLang?: Lang) {
+/** what is decided of a message before the model is asked: only its reply is left to write */
+export type Decided = 'question' | 'both';
+
+/** what the reader is shown: the message, and what is known about the film (and the account, on a hosted service).
+ *  `decided`: the decision model was sure of the kind, and only the reply is asked for */
+export function routeAsk(text: string, film: FilmFacts, credits?: CreditFacts, replyLang?: Lang, decided?: Decided) {
   const min = (s: number) => `${Math.round(s / 6) / 10} min`;
   const known = [
     `- Stage: ${film.stage}`,
     `- Pages drawn: ${film.pagesDone}${film.pagesTotal ? ` of ${film.pagesTotal}` : ''}`,
     film.waiting === 'first_page' ? '- Waiting for the user: the first page is drawn alone for them to see the look; nothing else is drawn until they go ahead or ask for a change' : '',
+    film.waiting === 'storyboard' ? '- Waiting for the user: the storyboard is ready for them to read; nothing is narrated or drawn until they go ahead or ask for a change' : '',
+    film.stage === 'done' ? '- The film is finished: it plays in the preview, and the user can export it or ask for changes' : '',
     film.durationSec ? `- Length: ${min(film.durationSec)} (${film.planned ? 'the narration as written' : 'as asked for; the narration is not written yet'})` : '',
     // money is the open-source studio's measure; a hosted service's users pay in credits and are told those instead
     film.cost && !credits ? `- Spent on the model so far: ${film.cost.amount.toFixed(2)} ${film.cost.currency}` : '',
@@ -506,11 +499,25 @@ export function routeAsk(text: string, film: FilmFacts, credits?: CreditFacts, r
     `- Credits in the account: ${credits.available}`,
     `- Credits this film has spent: ${credits.spent}`,
     `- A minute of film is quoted at ${credits.perMinute} credits${credits.exportQuote ? `; exporting it, ${credits.exportQuote} credits` : ''}`,
-    left
-      ? `- Credits still needed to finish it${credits.exportQuote ? ' and export it' : ''}: about ${left.needed} (worked out from the above; quote this figure). The account ${left.covered ? 'has enough' : `is ${left.needed - credits.available} short`}.`
-      : "- The credits still needed can't be worked out yet: the film's length is not known.",
-  ] : [];
-  return `The user wrote, while the film is being made:
+    film.stage === 'done'
+      ? ''
+      : left
+        ? `- Credits still needed to finish it${credits.exportQuote ? ' and export it' : ''}: about ${left.needed} (worked out from the above; quote this figure). The account ${left.covered ? 'has enough' : `is ${left.needed - credits.available} short`}.`
+        : "- The credits still needed can't be worked out yet: the film's length is not known.",
+  ].filter(Boolean) : [];
+  const when = film.stage === 'done' ? ', about their finished film' : film.waiting ? ', while the film waits for them' : ', while the film is being made';
+  const lang = `Reply in the language the user wrote in${replyLang ? ` (most likely ${langName(replyLang)})` : ''}.`;
+  const answer = 'short (one to three sentences), plain and warm, from the facts above, without internal terms (stage names, page ids); when the facts don\'t say, say so plainly';
+  const ask = decided === 'question'
+    ? `This message needs an answer and changes nothing. Write the reply: ${answer}. ${lang} Answer with JSON only: {"reply": "..."}`
+    : decided === 'both'
+      ? `This message asks for a change to the film and also asks something. The change is passed on as the user wrote it: say in a few words that it is noted (not that it is done, nor when), and answer the rest: ${answer}. ${lang} Answer with JSON only: {"reply": "..."}`
+      : `What is this message?
+- change: a change or instruction for the film (how it looks, what it says, what to add or leave out). It is passed on as the user wrote it; the reply is empty.
+- question: a question or a remark that needs a reply and changes nothing (thanks, a greeting, how the product works).
+- both: a change and a question at once.${film.waiting ? '\n- go: the film is waiting for the user, and the message only tells it to go on (continue, start, go ahead, fine as it is); the reply is empty. Never tell them the film is being made while it waits.' : ''}
+For question and both, the reply: ${answer}; for both, say in a few words that the change is noted, then answer. ${lang} Answer with JSON only: {"kind": "change" | "question" | "both"${film.waiting ? ' | "go"' : ''}, "reply": "..."}`;
+  return `The user wrote${when}:
 """
 ${text}
 """
@@ -518,7 +525,7 @@ ${text}
 The film now:
 ${known.join('\n')}
 ${account.length ? `\nThe account (credits pay for making the film):\n${account.join('\n')}\n` : ''}
-Is this a change or instruction for the film (how it looks, what it says, what to add or leave out), a question or a remark that needs a reply, or both? A change is passed on to the artists as the user wrote it; don't repeat it. For a question, answer it in the reply from the facts above: short, plain, without internal terms (stage names, page ids); when the facts don't say, say so plainly. For a change alone, leave the reply empty.${film.waiting ? ' The film is waiting for the user: a message that only tells it to go on (continue, start, go ahead, fine as it is) is go, not a question; never tell them it is being made while it waits.' : ''} Reply in the language the user wrote in${replyLang ? ` (most likely ${langName(replyLang)})` : ''}. Call route.`;
+${ask}`;
 }
 
 /** A film narrated by the user's own recording (its subtitles beside it, materials/): what the planner is told at the
