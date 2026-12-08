@@ -208,7 +208,7 @@
       const d = rrect(x, y, w, hh, o.r ?? 18);
       const items = [this.shapeOf(d, o)];
       if (o.fill && o.texture !== false && o.fill !== 'paper') items.push(this.texture(d, o));
-      return this.draw(items, o);
+      return this.draw(items, frm(o));
     }
     /** Light pencil hatching laid over a watercolour fill. */
     texture(d, o) {
@@ -216,7 +216,7 @@
       tx.__hatch = true; tx.__op = o.top ?? 0.13;
       return tx;
     }
-    rect(x, y, w, hh, o = {}) { return this.draw([gen.rectangle(x, y, w, hh, this.ro(o))], o); }
+    rect(x, y, w, hh, o = {}) { return this.draw([gen.rectangle(x, y, w, hh, this.ro(o))], frm(o)); }
     circle(cx, cy, d, o = {}) { return this.draw([gen.circle(cx, cy, d, this.ro(o))], o); }
     ellipse(cx, cy, w, hh, o = {}) { return this.draw([gen.ellipse(cx, cy, w, hh, this.ro(o))], o); }
     line(x1, y1, x2, y2, o = {}) { return this.draw([gen.line(x1, y1, x2, y2, this.ro(o))], o); }
@@ -370,6 +370,9 @@
       return el;
     }
   }
+
+  /** a box or rectangle's group is marked `frm`: the page check finds text written across its edges (checks.mjs) */
+  const frm = (o) => ({ ...o, cls: o.cls ? `${o.cls} frm` : 'frm' });
 
   /** n times from t0 over span, each gap k times the last (see Builder.deal) */
   function deal(n, t0, span, k = 0.72) {

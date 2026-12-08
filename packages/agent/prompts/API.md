@@ -19,7 +19,7 @@ ENGINE.visual('p22', (P) => {
 
 | Primitive | Use |
 |---|---|
-| `P.text(str, { x, y, size, color, w, align:'c', font:'hand'\|'latin'\|'mono', weight, at, cps, mode, lh })` | Handwritten character by character (`cps` characters a second); `mode:'fade'` fades the block in, `'words'` writes fast. Markup: `{r:red text}` (r/b/g/o/p/m/s/k), `**bold**`, `` `mono` ``, `\n`. `raw:true` turns markup off |
+| `P.text(str, { x, y, size, color, w, align:'c', font:'hand'\|'latin'\|'mono', weight, at, cps, mode, lh })` | Handwritten character by character (`cps` characters a second); `mode:'fade'` fades the block in, `'words'` writes fast. Markup: `{r:red text}` (r/b/g/o/p/m/s/k), `**bold**`, `` `mono` ``, `\n`. `raw:true` turns markup off. `align:'c'` centres the text **on x**: x is its centre and `w` its width around x, never a box's left edge (a label centred in a box at bx, bw: `x: bx + bw / 2, w: bw`); `align:'r'` ends it at x |
 | `P.title(str, { accent })` | Page title, top left, with a wavy underline |
 | `P.box(x,y,w,h,{ fill, color, r, sw, dur, texture:false, rough })` / `rect` / `circle(cx,cy,d)` / `ellipse` / `line` / `path(d)` / `curve(pts)` | Shapes drawn stroke by stroke |
 | `P.arrow(x1,y1,x2,y2,{ bend, head, dashed, single })` | Hand-drawn arrow |

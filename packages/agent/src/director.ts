@@ -291,7 +291,7 @@ const REVIEWER_THINKING: Thinking = 'low';
 /** what breaks a film whatever it looks like: the whole-film check's 'defects' mode takes only these */
 const DEFECTS: LintKind[] = ['runtime', 'api', 'nondeterministic', 'palette'];
 /** what a viewer sees broken on a page: its 'hard' checks fix only these (not advice such as text-heavy or sparse) */
-const HARD: LintKind[] = ['runtime', 'api', 'nondeterministic', 'empty-opening', 'empty-ending', 'off-canvas', 'subtitle-band', 'overlap', 'small-text', 'off-word'];
+const HARD: LintKind[] = ['runtime', 'api', 'nondeterministic', 'empty-opening', 'empty-ending', 'off-canvas', 'subtitle-band', 'overlap', 'on-edge', 'small-text', 'off-word'];
 /** findings that mean the page's code does not run as written: such a page is not drawn */
 const BROKEN: LintKind[] = ['runtime', 'api'];
 const errorsOf = (issues: LintIssue[]) => issues.filter((i) => i.level === 'error');

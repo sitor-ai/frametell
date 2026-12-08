@@ -16,8 +16,8 @@ const OVERLAP_ERROR = 0.5;
 
 /**
  * Layout pre-check (no model): samples each page every `step` seconds and reports visible text that runs off the canvas
- * or safe area, sits in the subtitle band, overlaps other text, or renders too small to read. Per page it also checks
- * the settled state (body fills the content area, text doesn't dominate) and, with `determinism`, that a frame renders
+ * or safe area, sits in the subtitle band, overlaps other text, is cut by the side of a box, or renders too small to read.
+ * Per page it also checks the settled state (body fills the content area, text doesn't dominate) and, with `determinism`, that a frame renders
  * identically whether reached from the start or from elsewhere on the timeline.
  * → [{ page, t, t1, local, kind, level, msg, data }], repeats of one finding on a page collapsed into a time range.
  */
@@ -176,6 +176,27 @@ export async function lintPages(page, { L, pages, step = 0.5, minFont = 24, dete
           if (w <= 0 || h <= 0) continue;
           const share = w * h / Math.min((a.x1 - a.x0) * (a.y1 - a.y0), (b.x1 - b.x0) * (b.y1 - b.y0));
           if (share > 0.15) out.push({ kind: 'overlap', level: share >= overlapError ? 'error' : 'warn', msg: `text overlap: "${a.txt}" × "${b.txt}" (${Math.round(100 * share)}% of the smaller)`, data: { a: a.txt, b: b.txt, percent: Math.round(100 * share) } });
+        }
+        // Text written across a box's side: a label meant to sit in its box, centred on the box's left edge (x given as
+        // the box's left with align:'c', where x is the text's centre). The boxes are P.box / P.rect (runtime: g.frm)
+        // with some stroke drawn; a side cuts the text when it falls in the text's middle half and the text sits mostly
+        // within the box's height. Screen coordinates, so a camera move or a layer's slide changes nothing.
+        const frames = [];
+        for (const g of document.querySelectorAll('#stage g.frm')) {
+          if (op(g) < 0.5 || ![...g.querySelectorAll('path')].some((p) => getComputedStyle(p).visibility !== 'hidden')) continue;
+          const r = g.getBoundingClientRect();
+          if (r.width < 30 || r.height < 30) continue;
+          frames.push({ x0: r.left - frame.left, x1: r.right - frame.left, y0: r.top - frame.top, y1: r.bottom - frame.top });
+        }
+        const cut = new Set();
+        for (const b of boxes) for (const f of frames) {
+          const tw = b.x1 - b.x0, th = b.y1 - b.y0;
+          if (Math.min(b.y1, f.y1) - Math.max(b.y0, f.y0) < 0.6 * th) continue;
+          for (const [side, ex] of [['left', f.x0], ['right', f.x1]]) {
+            if (ex <= b.x0 + 0.25 * tw || ex >= b.x1 - 0.25 * tw || cut.has(b.txt + side)) continue;
+            cut.add(b.txt + side);
+            out.push({ kind: 'on-edge', level: 'error', msg: `text across a box's edge: the ${side} side of a box (x ${ex | 0}) runs through "${b.txt}" — put the text inside its box or clear of it; with align:'c', x is the text's centre (x: boxX + boxW / 2), not its left`, data: { text: b.txt, side } });
+          }
         }
         return out;
       }, { t, minFont, overlapError: OVERLAP_ERROR, W: STAGE.w, H: STAGE.h, subs: STAGE.subs });
