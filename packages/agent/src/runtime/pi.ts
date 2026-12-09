@@ -78,7 +78,14 @@ export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thin
       const named = (m: Model<Api>): Model<Api> => ({ ...m, ...(m.compat && 'supportsMidConvoEffort' in m.compat ? { compat: { ...m.compat, supportsMidConvoEffort: false } } : {}), headers: { ...m.headers, 'x-frametell-session': o.name } });
       const transcript = resume && fs.existsSync(resume) ? (JSON.parse(fs.readFileSync(resume, 'utf8')) as AgentMessage[]) : [];
       let answers: Answer[] = [];
-      const tools = [...(o.agentTools ?? (o.tools === 'none' ? [] : fileTools(o.cwd))), ...answerTools(o.answers ?? [], (a) => answers.push(a))];
+      const own = o.agentTools ?? (o.tools === 'none' ? [] : fileTools(o.cwd));
+      // a call the session is fenced off from fails with the reason, and nothing runs (SessionOptions.refuse)
+      const fenced = o.refuse ? own.map((t) => ({ ...t, execute: (async (id: string, p: unknown, ...rest: unknown[]) => {
+        const why = o.refuse!(t.name, toolInput(p));
+        if (why) throw new Error(why);
+        return (t.execute as (...a: unknown[]) => unknown)(id, p, ...rest);
+      }) as typeof t.execute })) : own;
+      const tools = [...fenced, ...answerTools(o.answers ?? [], (a) => answers.push(a))];
       const agent = new Agent({
         initialState: { systemPrompt: o.system, model: named(model), thinkingLevel: opts.thinking ?? 'medium', tools, messages: transcript },
         streamFn: models.streamSimple.bind(models),

@@ -18,10 +18,28 @@ if (!fs.existsSync(path.join(EP, 'script.js'))) {
 }
 
 /** Runs timing.js + the episode's script.js in node → { TIMING, SCRIPT, META, L (layout) }. */
+/** what script.js must look like, said when it cannot be loaded: an agent that wrote it in another shape (an ES module,
+ *  `export default {…}`) got a bare SyntaxError and read eleven engine files to find the format (2026-12-09) */
+export const SCRIPT_SHAPE = `script.js is a plain script, not a module (no import or export), in exactly this shape. Keep META's other fields as they are and change only META.title and PAGES:
+
+(function (root) {
+  const META = { title: 'The film title', /* the other fields as they were */ };
+  const PAGES = [
+    { id: 'p01', section: 'Section', title: 'Page title', cues: [
+      'A short spoken line.',
+      { t: 'A line the animation needs time after.', hold: 0.6 },
+    ] },
+  ];
+  root.SCRIPT = { META, PAGES };
+})(typeof window !== 'undefined' ? window : globalThis);`;
+
 export function loadEpisode() {
   const ctx = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(KIT, 'runtime/timing.js'), 'utf8'), ctx);
-  vm.runInContext(fs.readFileSync(path.join(EP, 'script.js'), 'utf8'), ctx);
+  const broken = (why) => { console.error(`script.js could not be loaded: ${why}\n\n${SCRIPT_SHAPE}`); process.exit(1); };
+  try { vm.runInContext(fs.readFileSync(path.join(EP, 'script.js'), 'utf8'), ctx, { filename: 'script.js' }); }
+  catch (e) { broken(String(e?.message ?? e)); }
+  if (!ctx.SCRIPT || !Array.isArray(ctx.SCRIPT.PAGES)) broken('it ran, but set no root.SCRIPT with a PAGES list.');
   if (ctx.SCRIPT.META?.voice && fs.existsSync(path.join(EP, 'voice.js'))) vm.runInContext(fs.readFileSync(path.join(EP, 'voice.js'), 'utf8'), ctx);
   const { TIMING, SCRIPT } = ctx;
   return { TIMING, SCRIPT, META: SCRIPT.META || {}, L: TIMING.layout(SCRIPT.PAGES, { ...(SCRIPT.META || {}), voice: SCRIPT.VOICE }) };

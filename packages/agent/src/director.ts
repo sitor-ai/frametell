@@ -8,8 +8,8 @@ import { narrate, parseSubtitles, recordingMismatch, scriptData, RECORDED_SPEAKE
 import { Project, childCmd, projectFiles, type LintIssue, type LintKind, type PageTiming, type Storyboard, type Renderer } from './project.js';
 import { FLAG, canvasSection, KIT_CHANGE, langTag, VERDICT, fixPrompt, laneNote, kitChangeAsk, kitChangePrompt, kitChangeSystem, kitFixPrompt, kitPrompt, kitReviewNote, kitReviewerPrompt, kitSystem, langNote, voiceNote, pagePrompt, pageSystem, plannerSystem, replyNote, reviewPrompt, reviewerPrompt, reviewerSystem, scriptPrompt, recordingNote, storyboardFixPrompt, storyboardPrompt, verdictAgain, type Brief, type CreditFacts, type FilmFacts, type Problem } from './prompts.js';
 import { KIT_CHECK_FILE, KIT_FILE, KIT_KEPT, kitCell, kitCheckPage, kitIssues, kitLocate, kitPart, kitPartCheck, kitPlan, kitStage, kitTimes, kitWanted, type KitItem, type KitPart } from './kit.js';
-import { drawingSession, sourceReading } from './anomaly.js';
-import { addUsage, emptyUsage, type AgentRuntime, type AgentSession, type SessionOptions, type Thinking, type TokenUsage, type TurnResult } from './runtime/types.js';
+import { directorFence, drawingSession, fencedSession, sourceReading } from './anomaly.js';
+import { addUsage, emptyUsage, type AgentRuntime, type AgentSession, type SessionOptions, type Thinking, type TokenUsage, type ToolInput, type TurnResult } from './runtime/types.js';
 import type { PageIssue, PageStatus, Stage, StudioEvent } from './events.js';
 import { designedFonts, designedIssues, designedLook, type Look } from './look.js';
 import { BRAND_DIR, SIGN_OFF_HOLD, cornerMark, signsOff } from './brand.js';
@@ -557,11 +557,13 @@ export class Director {
     // engine's source (reported once)
     const budget: Budget = { name, used: 0, limit: Infinity };
     let read = false;
-    const s = await runtime.open({ name, system, cwd: this.o.dir, maxTurns, signal, ...tools, onEvent: (event) => {
+    // the storyboard's and the narration's sessions are refused the engine's source (anomaly.ts directorFence)
+    const fence = fencedSession(name) && tools.tools !== 'none' ? { refuse: (tool: string, input: ToolInput | undefined) => directorFence(tool, input, this.o.dir) } : {};
+    const s = await runtime.open({ name, system, cwd: this.o.dir, maxTurns, signal, ...tools, ...fence, onEvent: (event) => {
       // a call's path or command is for the director alone: the event goes on without it
       if (event.type === 'tool_start' && event.input) {
         const { input, ...rest } = event;
-        if (!read && drawingSession(name)) {
+        if (!read && (drawingSession(name) || fencedSession(name))) {
           const detail = sourceReading(event.name, input, this.o.dir);
           if (detail) { read = true; this.emit({ type: 'anomaly', kind: 'source-reading', session: shownAs?.() ?? name, detail }); }
         }

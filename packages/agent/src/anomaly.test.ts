@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commands, drawingSession, inEngine, sourceReading } from './anomaly.js';
+import { commands, directorFence, drawingSession, fencedSession, inEngine, sourceReading } from './anomaly.js';
 import { toolInput } from './runtime/types.js';
 
 const cwd = '/work/film';
@@ -40,4 +40,18 @@ test('paths and commands are taken as written', () => {
   assert.equal(toolInput({ pass: true }), undefined);
   assert.ok(drawingSession('kit-presenter') && drawingSession('page-p01'));
   assert.ok(!drawingSession('planner') && !drawingSession('check-p01') && !drawingSession('kit-route') && !drawingSession('review'));
+});
+
+test('the director is refused the engine\'s source and listings of the top folder; its own files and the engine\'s tools are not', () => {
+  const refused = (command: string) => !!directorFence('bash', { command }, cwd);
+  // what a storyboard with no system prompt spent its 30 turns on (2026-12-09)
+  for (const c of ['ls -la && ls -la engine/ engine/tools/ 2>/dev/null || true', 'ls -la engine/styles/free/', 'grep -rn "PLANNER" engine/', 'find engine -name "storyboard.json"',
+    'grep -rn "kit" engine/styles/*/example/storyboard.json 2>/dev/null || true', 'ls -la', 'ls', 'find . -name "*.json"', 'find /app -name "script.js" 2>/dev/null | head -n 5']) assert.ok(refused(c), c);
+  assert.ok(directorFence('read', { path: 'engine/tools/storyboard-lint.mjs' }, cwd));
+  assert.ok(directorFence('read', { path: '/work/film/engine/runtime/timing.js' }, cwd));
+  for (const c of ['node engine/tools/script.mjs', 'node engine/tools/storyboard-lint.mjs', 'cat script.js', 'ls materials', 'ls -la materials/', 'git diff script.js', 'find materials -name "*.pdf"']) assert.equal(directorFence('bash', { command: c }, cwd), undefined, c);
+  for (const p of ['storyboard.json', 'script.js', 'materials/notes.md']) assert.equal(directorFence('read', { path: p }, cwd), undefined, p);
+  assert.match(directorFence('bash', { command: 'ls engine/' }, cwd)!, /change only META\.title and PAGES/);
+  assert.ok(fencedSession('planner') && fencedSession('reviser'));
+  assert.ok(!fencedSession('page-p01') && !fencedSession('check-p01'));
 });

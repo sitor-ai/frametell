@@ -68,6 +68,11 @@ export interface SessionOptions {
    * from them stays in its own words)
    */
   keepToolChars?: number;
+  /**
+   * Pi only: a tool call this names a reason for is refused with it (the call fails, the reason is what the model reads)
+   * instead of run. The director fences its planner off the engine's source this way (director.ts directorFence)
+   */
+  refuse?: (tool: string, input: ToolInput | undefined) => string | undefined;
 }
 
 export interface TurnResult {

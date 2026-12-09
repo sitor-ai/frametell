@@ -77,3 +77,25 @@ export function commands(cmd: string): string[][] {
 
 /** the sessions that draw (a kit's components, a page or a lane of pages): the ones whose source reading is reported */
 export const drawingSession = (name: string) => /^(kit|page)-/.test(name) && name !== 'kit-route';
+
+/** the sessions that write the storyboard and the narration (planner, reviser): everything they need is in their
+ *  prompt, and they are refused the engine's source, not only reported (directorFence) */
+export const fencedSession = (name: string) => name === 'planner' || name === 'reviser';
+
+/**
+ * Why the director's own call is refused, or undefined: reading the engine's source (sourceReading), or listing the
+ * project's top folder, which holds nothing it was not told of. 2026-12-09, Gemini with no system prompt: a storyboard
+ * spent all 30 turns on `ls -la engine/`, the lint's source, other styles' example storyboards and `grep -rn PLANNER
+ * engine/` and never wrote one; a narration read eleven engine files for the format of script.js. Running the engine's
+ * tools (`node engine/tools/script.mjs`) is never refused.
+ */
+export function directorFence(tool: string, input: { path?: string; command?: string } | undefined, cwd: string): string | undefined {
+  const here = (a: string) => a === '.' || a === './' || (path.isAbsolute(a) && path.relative(cwd, a).startsWith('..'));
+  const listsTop = !!input?.command && commands(input.command).some(([prog, ...args]) => {
+    const paths = args.filter((a) => !a.startsWith('-'));
+    // `ls`, `ls -la`, `tree .`; `find . -name …`, `find /app …` (a search from the top, or outside the project)
+    return ((prog === 'ls' || prog === 'tree') && paths.every(here)) || (prog === 'find' && (!paths.length || here(paths[0])));
+  });
+  if (!sourceReading(tool, input, cwd) && !listsTop) return undefined;
+  return 'Refused: the director does not read the engine or list folders. Everything you need is already in your instructions (the <system> part at the start of this conversation) and in the stage message: the storyboard\'s format and rules, the narration\'s format (script.js: in the skeleton that is there, change only META.title and PAGES), and the material to use. The server runs every check itself and sends you what to fix. Write the file the stage asks for now.';
+}
