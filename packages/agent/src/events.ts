@@ -44,7 +44,7 @@ export type UserRef =
 export type PauseCode = 'workspace' | 'workspace-lost';
 
 export type StudioEvent =
-  | { type: 'stage'; stage: Stage; status: 'start' | 'done' | 'failed' | 'skipped'; detail?: string }
+  | { type: 'stage'; stage: Stage; status: 'start' | 'done' | 'failed' | 'skipped'; detail?: string; /** pages that failed: which were not drawn */ pages?: string[] }
   /** a session's own activity: text, thinking summaries, tool calls, per-turn usage */
   | { type: 'agent'; session: string; event: RuntimeEvent }
   | { type: 'storyboard_check'; round: number; issues: { level: string; page?: string; beat?: number; msg: string }[] }

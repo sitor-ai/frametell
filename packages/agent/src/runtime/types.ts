@@ -50,6 +50,12 @@ export interface Answer { name: string; args: Record<string, unknown> }
 export interface SessionOptions {
   /** stable id, also used for provider prompt caching */
   name: string;
+  /**
+   * Pi only: whom each model request speaks for, asked at every request (`name` without it). A lane draws page after
+   * page in one session: its requests name the page it is on, so a gateway that meters by session can tell a page's
+   * turns from its neighbours' (the Cloud gives back only a failed page's)
+   */
+  shownAs?: () => string;
   system: string;
   cwd: string;
   /** hard cap on model turns for each exchange (send) of this session (each tool round trip is a turn); a whole

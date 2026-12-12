@@ -75,7 +75,12 @@ export function piRuntime(models: MutableModels, model: Model<Api>, opts: { thin
       // and the turn's effort at the top of the request (output_config), not in a system message mid-conversation: a
       // relay that doesn't take that one ran every "low" turn at the "high" pi-ai sets at the top beside it (2026-10-29:
       // pages thought 4–8× as much, a one-minute film cost ~3× as much)
-      const named = (m: Model<Api>): Model<Api> => ({ ...m, ...(m.compat && 'supportsMidConvoEffort' in m.compat ? { compat: { ...m.compat, supportsMidConvoEffort: false } } : {}), headers: { ...m.headers, 'x-frametell-session': o.name } });
+      // the session's header is read as each request is made (a getter): a lane's moves on with the page it draws
+      const named = (m: Model<Api>): Model<Api> => {
+        const headers: Record<string, string> = { ...m.headers };
+        Object.defineProperty(headers, 'x-frametell-session', { enumerable: true, get: () => o.shownAs?.() ?? o.name });
+        return { ...m, ...(m.compat && 'supportsMidConvoEffort' in m.compat ? { compat: { ...m.compat, supportsMidConvoEffort: false } } : {}), headers };
+      };
       const transcript = resume && fs.existsSync(resume) ? (JSON.parse(fs.readFileSync(resume, 'utf8')) as AgentMessage[]) : [];
       let answers: Answer[] = [];
       const own = o.agentTools ?? (o.tools === 'none' ? [] : fileTools(o.cwd));

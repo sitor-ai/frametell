@@ -559,7 +559,7 @@ export class Director {
     let read = false;
     // the storyboard's and the narration's sessions are refused the engine's source (anomaly.ts directorFence)
     const fence = fencedSession(name) && tools.tools !== 'none' ? { refuse: (tool: string, input: ToolInput | undefined) => directorFence(tool, input, this.o.dir) } : {};
-    const s = await runtime.open({ name, system, cwd: this.o.dir, maxTurns, signal, ...tools, ...fence, onEvent: (event) => {
+    const s = await runtime.open({ name, system, cwd: this.o.dir, maxTurns, signal, ...tools, ...fence, ...(shownAs ? { shownAs } : {}), onEvent: (event) => {
       // a call's path or command is for the director alone: the event goes on without it
       if (event.type === 'tool_start' && event.input) {
         const { input, ...rest } = event;
@@ -1667,7 +1667,7 @@ export class Director {
     const bad = Object.entries(this.state.pages).filter(([id, s]) => s.status === 'failed' && (!o.hold || only?.includes(id)));
     const ids = bad.map(([id]) => id);
     if (o.hold && !bad.length) return;
-    this.emit({ type: 'stage', stage: 'pages', status: bad.length ? 'failed' : 'done', detail: bad.length ? this.say(`失败：${ids.join('、')}`, `Failed: ${ids.join(', ')}`) : undefined });
+    this.emit({ type: 'stage', stage: 'pages', status: bad.length ? 'failed' : 'done', detail: bad.length ? this.say(`失败：${ids.join('、')}`, `Failed: ${ids.join(', ')}`) : undefined, ...(bad.length ? { pages: ids } : {}) });
     if (bad.length) throw new Error(this.notDrawn(bad));
     this.state.stage = 'review'; this.state.lanes = undefined; this.save();
   }

@@ -74,3 +74,24 @@ test("a turn's effort goes at the top of a Claude request, not in a system messa
     }
   } finally { server.close(); fs.rmSync(cwd, { recursive: true, force: true }); }
 });
+
+test('a session that speaks for another as it goes (a lane on its next page) names that one on each request', async () => {
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => { seen.push(String(req.headers['x-frametell-session'])); res.writeHead(500).end('{"error":"test"}'); });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-session-'));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const catalog = await createCatalog({ keys: [{ providerId: 'custom-test', apiKey: 'k' }], custom: [{ id: 'custom-test', name: 'Test', protocol: 'openai', baseUrl: url, models: [{ id: 'm' }], discover: false }] });
+    let cur = 'page-p01';
+    const session = await piRuntime(catalog.models, catalog.get('custom-test', 'm')!).open({ name: 'page-p01', shownAs: () => cur, system: 's', cwd, maxTurns: 1 });
+    await session.send({ text: 'draw p01' });
+    const first = seen.length;
+    assert.ok(first >= 1);
+    assert.deepEqual([...new Set(seen)], ['page-p01']);
+    cur = 'page-p02';
+    await session.send({ text: 'draw p02' });
+    assert.ok(seen.length > first);
+    assert.deepEqual([...new Set(seen.slice(first))], ['page-p02']);
+  } finally { server.close(); fs.rmSync(cwd, { recursive: true, force: true }); }
+});
