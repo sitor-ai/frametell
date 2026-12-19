@@ -37,7 +37,7 @@ const KIT_SOURCE_CHARS = 16_000;
 
 /** `filmKit`: this film's own components (a file of the project, kit.ts), shown first: the things it draws on many pages */
 export function pagePack(style: string, extras: string[], filmKit?: string): string {
-  const parts: string[] = ['# This film\'s components and worked example (ready for you)', 'These components are already registered in `META.extras`: call them directly as `P.xxx(...)` in the page. **Don\'t** run use-extra for them again, and don\'t look for their source in engine/.'];
+  const parts: string[] = ['# This film\'s components and worked example (ready for you)', 'These components are already registered in `META.extras`: call them directly as `P.xxx(...)` in the page. **Don\'t** run use-extra for them again. Their source is seldom needed; when it is, read the file a heading names, never a path guessed.'];
   const own = filmKit && fs.existsSync(filmKit) ? componentDocs(filmKit) : [];
   if (own.length) {
     parts.push('## This film\'s own components (film-kit.js)', 'Written for this film, in its look, for the things it draws on many pages. **Whenever the page shows one of these things, draw it with its component**, never by hand: every page must show it the same way. Add to it (labels, highlights, arrows) where the page needs more. Don\'t edit extras/film-kit.js: the other pages use it too.', ...own);
@@ -50,7 +50,9 @@ export function pagePack(style: string, extras: string[], filmKit?: string): str
     const f = path.join(ENGINE_DIR, e.replace(/^engine\//, ''));
     if (!fs.existsSync(f)) continue;
     const docs = componentDocs(f);
-    if (docs.length) parts.push(`## ${path.basename(e)}`, ...docs);
+    // named by its path in the project, not its file name: under "## kit.js" a page went looking for extras/kit.js,
+    // which no film has (2026-12-19: a failed read, a find, and a turn spent on neither, for one move of a component)
+    if (docs.length) parts.push(`## ${e}`, ...docs);
   }
   const ex = examplePage(style);
   if (ex) parts.push(`## Worked example: ${ex.id} of the benchmark film`, 'One complete page. Organise your page the way it does (objects, actions, timing to cues, camera, numbers landing on objects); don\'t copy its content.', '```js', ex.code.trim(), '```');

@@ -330,3 +330,22 @@ test('a picture the model has replied after is sent as a line naming it, not aga
   const first = msgs.slice(0, 1);
   assert.equal(clearSeenPictures(first), first);
 });
+
+test('a command left reading its input ends at once: the shell has no stdin to wait on', async () => {
+  const s = setup();
+  try {
+    const t = Date.now();
+    // seen 2026-12-19: `grep -A 60 'B.pouch' $f` with $f empty waited on stdin for the whole 180 s timeout
+    const r = await s.call('bash', { command: 'f=; grep -n pouch $f; cat; echo done' });
+    assert.ok(Date.now() - t < 5_000, `took ${Date.now() - t} ms`);
+    assert.match(r.text, /done/);
+  } finally { s.done(); }
+});
+
+test('a command stopped at the timeout is said to be, not given back as one that ran', async () => {
+  const s = setup();
+  try {
+    const tools = Object.fromEntries(fileTools(s.root, { timeoutMs: 500 }).map((t) => [t.name, t]));
+    await assert.rejects(tools.bash.execute('id', { command: 'echo started; sleep 5' } as never, undefined as never, undefined as never), /stopped after 1 s without finishing[\s\S]*started/);
+  } finally { s.done(); }
+});

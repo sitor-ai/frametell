@@ -128,19 +128,25 @@ export function fileTools(root: string, opts: { timeoutMs?: number } = {}): Agen
       // its own process group, ended whole on a stop or the timeout: killing the sandbox alone left what it had started
       // running (seen: a page's lint.mjs, and its Chrome, still going 17 minutes after the film was paused)
       const win = process.platform === 'win32';
-      const child = spawn(cmd, argv, { cwd: root, env: shellEnv(), detached: !win });
+      // no stdin: nothing ever writes to it, so a command left reading it waits for the timeout (2026-12-19: a page's
+      // `grep -A 60 'B.pouch' $f`, $f empty from a find that found nothing, held a one-line change for 3 minutes)
+      const child = spawn(cmd, argv, { cwd: root, env: shellEnv(), detached: !win, stdio: ['ignore', 'pipe', 'pipe'] });
       const end = () => { try { if (win || !child.pid) child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch { /* gone already */ } };
       if (signal?.aborted) end();
       signal?.addEventListener('abort', end, { once: true });
       let out = '';
       const add = (d: Buffer) => { out += d.toString(); if (out.length > MAX_TEXT * 2) out = out.slice(-MAX_TEXT * 2); };
       child.stdout.on('data', add); child.stderr.on('data', add);
-      const timer = setTimeout(end, opts.timeoutMs ?? 180_000);
+      const ms = opts.timeoutMs ?? 180_000;
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; end(); }, ms);
       child.on('error', (e) => { clearTimeout(timer); signal?.removeEventListener('abort', end); reject(e); });
       child.on('close', (code) => {
         clearTimeout(timer); signal?.removeEventListener('abort', end);
         if (signal?.aborted) return reject(new DOMException('aborted', 'AbortError'));
         const body = (out.length > MAX_TEXT ? '…' + out.slice(-MAX_TEXT) : out).trim() || '(no output)';
+        // said as what it was, not "exit null": the model otherwise reads a killed command as one that ran
+        if (timedOut) return reject(new Error(`the command was stopped after ${Math.round(ms / 1000)} s without finishing (output so far below). Don't run it again as is.\n${body}`));
         resolve(text(code === 0 ? body : `exit ${code}\n${body}`));
       });
     }),
